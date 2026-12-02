@@ -639,7 +639,9 @@ mtls-client-cert NAME *OUTDIR:
 
 # ─── test ────────────────────────────────────────────────────────────────────
 
-# End-to-end smoke tests (spawns server + client, asserts output).
+# End-to-end smoke tests (spawns server + client, asserts output), then the
+# shared simulator helpers' unit tests (examples/simulator/_shared).
 [group('test')]
 smoke:
     uv run --extra test pytest tests/ -v
+    uv run --no-project --with pytest python -m pytest ../simulator/_shared -v
