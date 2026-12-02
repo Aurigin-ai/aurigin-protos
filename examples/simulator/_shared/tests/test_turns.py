@@ -53,6 +53,13 @@ def test_flush_closes_open_turn(s16):
     assert len(turns) == 1 and turns[0].end_ms >= 1280
 
 
+def test_threshold_decides_what_counts_as_speech(s16):
+    # ~-36 dBFS: probability 0.5 + (-36 + 40) / 20 = 0.7.
+    quiet = silence(500) + tone(1000, amplitude=0.022) + silence(1500)
+    assert len(_run(TurnSegmenter(), quiet, s16)) == 1
+    assert _run(TurnSegmenter(threshold=0.8), quiet, s16) == []
+
+
 def test_packetization_does_not_change_turns(s16):
     audio = silence(700) + tone(900) + silence(1200) + tone(600) + silence(1000)
     a = _run(TurnSegmenter(), audio, s16, chunk_ms=20)

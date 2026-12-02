@@ -74,13 +74,18 @@ class TurnSegmenter:
         pre_roll_ms: int = 200,
         cut_search_ms: int = 1_500,
         speech_floor_dbfs: float = -40.0,
+        threshold: float = SPEECH_THRESHOLD,
     ) -> None:
+        if not 0.0 <= threshold <= 1.0:
+            raise ValueError("threshold must be within [0, 1]")
         self.pause_ms = pause_ms
         self.max_turn_ms = max_turn_ms
         self.min_speech_ms = min_speech_ms
         self.pre_roll_ms = pre_roll_ms
         self.cut_search_ms = cut_search_ms
         self.speech_floor_dbfs = speech_floor_dbfs
+        # Speech when probability >= threshold (aurigin-asr vad_threshold, 0.5).
+        self.threshold = threshold
         self._format: tuple[int, int, int] | None = None
         self._rate = 0
         self._frame_samples = 0
@@ -135,7 +140,7 @@ class TurnSegmenter:
     def _frame(self, frame: list[float]) -> list[Turn]:
         p = self.probability(frame)
         out: list[Turn] = []
-        if self._turn is None and p >= SPEECH_THRESHOLD:
+        if self._turn is None and p >= self.threshold:
             preroll = min(self._preroll_samples, self._pos)
             self._turn = _OpenTurn(start_sample=self._pos - preroll, preroll_samples=preroll)
         if self._turn is not None:
@@ -143,7 +148,7 @@ class TurnSegmenter:
             t.probs.append(p)
             trailing = 0
             for q in reversed(t.probs):
-                if q >= SPEECH_THRESHOLD:
+                if q >= self.threshold:
                     break
                 trailing += 1
             length = self._pos + self._frame_samples - t.start_sample
@@ -166,7 +171,7 @@ class TurnSegmenter:
         return self._emit(first)
 
     def _emit(self, t: _OpenTurn) -> list[Turn]:
-        speech_frames = sum(1 for q in t.probs if q >= SPEECH_THRESHOLD)
+        speech_frames = sum(1 for q in t.probs if q >= self.threshold)
         if speech_frames < self._min_speech_frames:
             return []
         end_sample = t.start_sample + t.preroll_samples + len(t.probs) * self._frame_samples

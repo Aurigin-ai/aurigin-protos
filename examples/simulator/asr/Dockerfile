@@ -20,6 +20,9 @@ ENV UV_LINK_MODE=copy \
     UV_PROJECT_ENVIRONMENT=/opt/venv
 
 WORKDIR /app
+# Shared helpers (aurigin-simulator-common): pyproject.toml declares them as
+# a path dependency on ../_shared, i.e. /_shared from /app.
+COPY simulator/_shared /_shared
 COPY simulator/asr/pyproject.toml simulator/asr/README.md ./
 COPY simulator/asr/src ./src
 # `uv sync --no-dev` grabs runtime deps (aurigin-protos, grpcio) from

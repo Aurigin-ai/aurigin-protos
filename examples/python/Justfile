@@ -209,6 +209,11 @@ sim-replay PORT="50054":
 sim-asr PORT="50055":
     cd ../simulator/asr && PORT={{PORT}} TLS_CERT= TLS_KEY= uv run asr-simulator-service
 
+# ASR simulator cutting turns on pauses like aurigin-asr (TURN_MODE=vad), plaintext.
+[group('simulators')]
+sim-asr-vad PORT="50055":
+    cd ../simulator/asr && PORT={{PORT}} TLS_CERT= TLS_KEY= TURN_MODE=vad uv run asr-simulator-service
+
 # Recording simulator, plaintext.
 [group('simulators')]
 sim-recording PORT="50056":

@@ -31,5 +31,8 @@ services:
       - "50051:50051"
     environment:
       PORT: "50051"
+      # fixed = one turn per TURN_MS of audio; vad = cut on pauses like
+      # aurigin-asr (`TURN_MODE=vad docker compose up --build`).
+      TURN_MODE: "${TURN_MODE:-fixed}"
       TURN_MS: "2000"
     restart: unless-stopped
