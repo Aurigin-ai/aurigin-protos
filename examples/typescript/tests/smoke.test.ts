@@ -29,6 +29,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const EXAMPLES_DIR = path.resolve(__dirname, "..");
 const REPO_ROOT = path.resolve(EXAMPLES_DIR, "..", "..");
 const SIMULATOR_SRC = path.join(REPO_ROOT, "examples", "simulator", "deepfake", "src");
+// Shared simulator helpers (aurigin-simulator-common), imported by the simulator.
+const SHARED_SRC = path.join(REPO_ROOT, "examples", "simulator", "_shared", "src");
 const GEN_PY = path.join(REPO_ROOT, "gen", "py");
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -82,7 +84,7 @@ function startServer(port: number): ChildProcess {
       env: {
         ...process.env,
         PORT: String(port),
-        PYTHONPATH: [GEN_PY, SIMULATOR_SRC, process.env.PYTHONPATH ?? ""].join(path.delimiter),
+        PYTHONPATH: [GEN_PY, SIMULATOR_SRC, SHARED_SRC, process.env.PYTHONPATH ?? ""].join(path.delimiter),
       },
       stdio: ["ignore", "pipe", "pipe"],
     },

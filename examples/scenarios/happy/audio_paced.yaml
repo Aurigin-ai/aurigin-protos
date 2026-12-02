@@ -1,0 +1,42 @@
+# Audio-paced baseline: behaves like a real aurigin-deepfake with its
+# default config, instead of replaying a wall-clock timeline.
+#
+# - One AnalysisResult per 5 s of audio RECEIVED (analysis_interval_s=5.0).
+#   No audio, no results; offsets/durations are in audio time.
+# - Stream close: a tail of >= 1 s becomes one last shorter window, a
+#   shorter one is dropped (tail_strategy=drop, min_analysis_duration_s=1.0).
+# - Each window's silence is measured from the audio; above 80 % silence
+#   (SILENCE_THRESHOLD_PCT) it's emitted as a `silence` result, score 0,
+#   confidence = silence_pct / 100. All-zero test audio → silence results.
+# - Speech-like audio scores a flat, low bonafide 0.05 (confidence 0.9).
+# - The session's DetectionConfig overrides (interval, min tail, tail
+#   strategy, VAD) take precedence, like the real service.
+#
+# stream.duration_ms is required by the schema but ignored under
+# pacing: audio — the client's audio decides how long the session is.
+#
+# Select it: SCENARIO_DEFAULT=audio_paced (e.g. `just sim-deepfake audio_paced`)
+# or per call with the `x-scenario-id: audio_paced` metadata header.
+version: 1
+
+scenario:
+  id: audio_paced
+  description: Real-service behaviour — one verdict per 5 s of audio received, silence gate at 80 %, tail < 1 s dropped. Bonafide.
+
+stream:
+  duration_ms: 30000
+
+backend_simulation:
+  pacing: audio
+  analysis_interval_ms: 5000
+  min_analysis_duration_ms: 1000
+  tail_strategy: drop
+  silence_threshold_pct: 80
+
+confidence_curve:
+  type: linear
+  label_threshold: 0.5
+  label_below: bonafide
+  label_above: spoofed
+  from: { at_ms: 0,     fake_probability: 0.05 }
+  to:   { at_ms: 30000, fake_probability: 0.05 }

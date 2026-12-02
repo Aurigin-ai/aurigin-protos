@@ -87,6 +87,19 @@
         "silence_confidence": {
           "type": "number", "minimum": 0, "maximum": 1, "default": 0.95,
           "description": "AnalysisResult.confidence on silent sentinel emissions; should approximate the silence_pct/100 the real backend would compute."
+        },
+        "pacing": {
+          "enum": ["scheduled", "audio"],
+          "default": "scheduled",
+          "description": "scheduled = emissions follow a wall-clock timeline computed from stream.duration_ms (the historical behaviour). audio = emissions follow the audio actually received, like aurigin-deepfake: one AnalysisResult per analysis_interval_ms of audio, offsets/durations in audio time, tail handled per tail_strategy at stream close, stream.duration_ms ignored, events[].at_ms read as audio offsets. Also honours the session's DetectionConfig overrides (analysis_interval_s, min_analysis_duration_s, tail_strategy, vad_mode, vad_silence_threshold_pct)."
+        },
+        "silence_threshold_pct": {
+          "type": ["number", "null"], "minimum": 0, "maximum": 100, "default": 80,
+          "description": "pacing: audio only. Each window's silence_pct is measured from the audio (share of 20 ms frames below silence_floor_dbfs); above this threshold the window is emitted as a 'silence' result (score 0, confidence = silence_pct / 100), mirroring aurigin-deepfake's VAD gate (SILENCE_THRESHOLD_PCT, default 80). null disables the gate (like VAD_MODE_OFF)."
+        },
+        "silence_floor_dbfs": {
+          "type": "number", "maximum": 0, "default": -50,
+          "description": "pacing: audio only. RMS level below which a 20 ms frame counts as silent."
         }
       }
     },

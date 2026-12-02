@@ -13,18 +13,59 @@ the same simulator drives both the Python and TypeScript example clients
 and any downstream integration test that needs a stand-in for the real
 deepfake service.
 
-## Timing: wall clock, not audio
+## Timing: two modes
 
-Verdicts follow the scenario's **wall-clock** timeline from session
-start. Each `AnalysisResult` fires at its scheduled time whether or not
-the client has sent audio, and the windows are bounded by the
-scenario's `stream.duration_ms`, not by the audio actually received.
-Incoming audio is only counted for `FinalResult.total_audio_ms`.
+A scenario's `backend_simulation.pacing` decides when results are
+emitted.
+
+### `pacing: audio` — like the real service
+
+Scenarios `audio_paced` and `audio_paced_fake_rising` use it. The
+simulator then behaves like aurigin-deepfake:
+
+- **One `AnalysisResult` per `analysis_interval_ms` of audio received**
+  (5 s by default), as soon as that much has arrived. Offsets and
+  durations are in audio time. No audio, no results; sending audio faster
+  than real time gives results faster.
+- **End of stream:** the tail is handled per `tail_strategy` with
+  `min_analysis_duration_ms` (`drop` / 1 s by default): a tail of at least
+  the minimum becomes one last, shorter window; a shorter one is dropped
+  (`drop`), folded into the last window (`extend`) or covered by sliding
+  the last window back (`recompute`).
+- **Silence gate:** each window's `silence_pct` is measured from the
+  audio (share of 20 ms frames below `silence_floor_dbfs`, −50 dBFS).
+  Above `silence_threshold_pct` (80) the window is emitted as `silence`:
+  score 0, confidence `silence_pct / 100`, excluded from the final
+  aggregate. All-zero test audio therefore comes back as `silence`.
+- **Scores** come from the scenario's `confidence_curve`, sampled at the
+  window's **audio offset**; `confidence = |score − 0.5| × 2`, the real
+  service's formula. Every result carries `silence_pct`; `FinalResult`
+  carries `silence_pct_mean`.
+- **Session overrides** in `CreateSessionRequest.config`
+  (`DetectionConfig`) take precedence, as in the real service:
+  `analysis_interval_s`, `min_analysis_duration_s`, `tail_strategy`,
+  `vad_mode: VAD_MODE_OFF` (disables the silence gate),
+  `vad_silence_threshold_pct`.
+- `events[].at_ms` are read as audio offsets: an event fires once that
+  much audio has arrived. `stream.duration_ms` is ignored.
+
+Energy is a stand-in for the real Silero VAD: it tells speech from
+silence or quiet line noise, but counts loud non-speech noise as speech.
+
+### `pacing: scheduled` (default) — wall-clock timeline
+
+Every other bundled scenario. Results follow the scenario's
+**wall-clock** timeline from session start. Each `AnalysisResult`
+fires at its scheduled time whether or not the client has sent audio,
+and the windows are bounded by the scenario's `stream.duration_ms`, not
+by the audio actually received. Incoming audio is only counted for
+`FinalResult.total_audio_ms`.
 
 So a client that sends one second of audio and then idles still gets a
 verdict every analysis interval, each claiming a further window
-(`audio_offset_ms` 5000, 10000, …). The real aurigin-deepfake only emits
-once it has buffered a full window of audio.
+(`audio_offset_ms` 5000, 10000, …). Useful for scripted client-side
+tests (timing, faults, duplicates); use `pacing: audio` to see what the
+real service would send for the audio you stream.
 
 ## Run — Docker (recommended)
 
@@ -64,8 +105,9 @@ plaintext on `:50053`:
 
 ```bash
 # from examples/python/
-just sim-deepfake                              # scenario `default`
-just sim-deepfake fake_detected_rising_curve   # another scenario
+just sim-deepfake audio_paced                  # behaves like the real service (recommended here)
+just sim-deepfake audio_paced_fake_rising      # same, spoofed after 10 s of audio
+just sim-deepfake                              # scenario `default` (scheduled, wall clock)
 
 # or directly
 cd examples/simulator/deepfake
@@ -98,10 +140,18 @@ Accepts both wire shapes on `DetectDeepfakeRequest.oneof request`:
 - `audio` — Twilio-vendored `AudioBuffer` (deprecated as of aurigin-protos 0.3.0)
 - `audio_frame` — Aurigin-native `AudioFrame` (recommended; self-describing codec + rate + channels)
 
-The simulator drains the audio and counts its duration for
-`FinalResult.total_audio_ms`, but does not decode it, and the amount
-received does not affect when verdicts fire (see "Timing" above).
-Verdicts come from the loaded scenario, not the audio.
+Under `pacing: scheduled` the simulator only counts the audio for
+`FinalResult.total_audio_ms`; under `pacing: audio` the audio received
+drives the windows and their silence measurement (see "Timing" above).
+Either way the score comes from the scenario, not from analysing the
+voice. Supported codecs for `pacing: audio`: `S16LE`, `S16BE`, `S24LE`,
+`S32LE`, `F32LE`, `PCMU`, `PCMA` (legacy `AudioBuffer`: `S16LE`,
+`F32LE`); `OPUS` is rejected with `UNIMPLEMENTED`, like the real service.
+The audio format is fixed by the first frame; a later change aborts with
+`INVALID_ARGUMENT`.
+
+Set `SIM_LOG_ANALYSES=1` to log one line per result (offset, duration,
+score, label, confidence, and `silence` under `pacing: audio`).
 
 ## Scenario shape
 
@@ -113,13 +163,43 @@ Scenarios describe:
 - Final label + score at stream close.
 - Optional gRPC-level fault injection (mid-stream abort with a specific status).
 - Optional network-latency simulation (base + jitter per outbound message).
-- Optional `backend_simulation`: aurigin-deepfake's own windowing over
-  `stream.duration_ms` (`analysis_interval_ms`, `min_analysis_duration_ms`,
+- Optional `backend_simulation`: aurigin-deepfake's own windowing
+  (`analysis_interval_ms`, `min_analysis_duration_ms`,
   `tail_strategy: drop | extend | recompute`, `silent_windows` emitted as
-  `silence` sentinels).
+  `silence` sentinels), plus `pacing: scheduled | audio` and, for
+  `pacing: audio`, `silence_threshold_pct` (default 80, `null` = off) and
+  `silence_floor_dbfs` (default −50).
 
-The full list of bundled scenarios (14) is in `examples/README.md`;
+Minimal audio-paced scenario:
+
+```yaml
+version: 1
+scenario: { id: my_audio_paced, description: Real-service pacing. }
+stream: { duration_ms: 30000 }          # required by the schema, ignored here
+backend_simulation:
+  pacing: audio
+  analysis_interval_ms: 5000
+  min_analysis_duration_ms: 1000
+  tail_strategy: drop
+  silence_threshold_pct: 80
+confidence_curve:
+  type: step
+  points: [{ at_ms: 0, fake_probability: 0.1 }, { at_ms: 10000, fake_probability: 0.9 }]
+```
+
+The full list of bundled scenarios (16) is in `examples/README.md`;
 `just scenarios` (from `examples/python/`) prints them with descriptions.
+
+## Packaging
+
+The audio-paced mode uses the shared helpers in
+[`../_shared`](../_shared/README.md) (`aurigin-simulator-common`:
+windowing, tail strategies, silence measurement), declared as a path
+dependency in `pyproject.toml`. The Docker build copies them into the
+image (build context `examples/`), so `docker compose up --build` needs
+nothing extra. When running from source with only `PYTHONPATH` (as the
+smoke tests do), put `examples/simulator/_shared/src` on it next to this
+package's `src/`.
 
 ## Ports
 

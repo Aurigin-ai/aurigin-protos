@@ -327,7 +327,7 @@ orchestrator-client *FLAGS:
 # List loadable scenarios as `<id>  <description>`.
 [group('scenarios')]
 scenarios:
-    @PYTHONPATH="../simulator/deepfake/src:${PYTHONPATH:-}" uv run --extra test python -c "from deepfake_simulator_service.sim import load_scenarios; ss = load_scenarios('../scenarios'); [print(f'{s.id:38s}  {s.description}') for s in sorted(ss.values(), key=lambda s: s.id)]"
+    @PYTHONPATH="../simulator/deepfake/src:../simulator/_shared/src:${PYTHONPATH:-}" uv run --extra test python -c "from deepfake_simulator_service.sim import load_scenarios; ss = load_scenarios('../scenarios'); [print(f'{s.id:38s}  {s.description}') for s in sorted(ss.values(), key=lambda s: s.id)]"
 
 # Defaults to a 10-second call so most curves fire ≥1 analysis even on short
 # scenarios. Pass any phone_call.py flag as a trailing argument:

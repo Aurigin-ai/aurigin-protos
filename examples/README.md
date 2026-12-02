@@ -890,6 +890,8 @@ Drop-in YAML files under `examples/scenarios/`. Names match the `scenario.id` fi
 | id | When to use |
 |---|---|
 | `default` | Flat low score, bonafide throughout. Safe baseline. Used when no `x-scenario-id` is sent. |
+| `audio_paced` | **Audio-paced** (`pacing: audio`): behaves like the real aurigin-deepfake — one result per 5 s of audio received, measured-silence gate at 80 %, tail < 1 s dropped, session `DetectionConfig` honoured. Bonafide 0.05. The scenario to run behind a local orchestrator. |
+| `audio_paced_fake_rising` | Audio-paced, bonafide for the first 10 s of audio then spoofed (0.92, confidence 0.84). Exercises downstream reactions such as the orchestrator's 2-of-3 `alert` rule. Needs non-silent audio. |
 | `confidence_linear_ramp` | Linear climb from 0.05 → 0.94 over 30 s. No explicit fake-detected event — client must infer detection from the threshold crossing. |
 | `fake_detected_rising_curve` | Canonical "happy fake": sigmoid curve crosses the threshold around 12 s, then a `FAKE_DETECTED` event with `reason=vocoder_artifacts` is emitted. |
 | `real_audio_detected_real` | Bonafide audio. Score stays in 0.02–0.10 with small jitter. Use to verify the happy path doesn't false-positive. |
@@ -927,8 +929,8 @@ confidence_curve:
 
 Optional blocks the schema accepts: `random.seed` (deterministic RNG), `network.{base_latency_ms,jitter_ms,...}` (per-emission latency), `grpc.{initial_metadata,trailing_metadata,terminate_at_ms,status_code,status_message}` (fault injection), `events[]` (explicit `CONFIDENCE_UPDATE` / `FAKE_DETECTED` / `ERROR` at specific `at_ms`), and `backend_simulation` (see below). See the bundled scenarios for working examples of each.
 
-`backend_simulation` replaces the curve's fixed `emit_every_ms` cadence with aurigin-deepfake's own windowing over `stream.duration_ms`: one analysis per `analysis_interval_ms`, an end-of-stream tail handled per `tail_strategy` (`drop` / `extend` / `recompute`) when it is shorter than `min_analysis_duration_ms`, and `silent_windows` (1-based indices) emitted as `silence` sentinels with `silence_confidence`. The bundled `silence_gated_window` and `tail_*` scenarios use it.
+`backend_simulation` replaces the curve's fixed `emit_every_ms` cadence with aurigin-deepfake's own windowing. With the default `pacing: scheduled` it windows `stream.duration_ms` on a wall-clock timeline: one analysis per `analysis_interval_ms`, an end-of-stream tail handled per `tail_strategy` (`drop` / `extend` / `recompute`) when it is shorter than `min_analysis_duration_ms`, and `silent_windows` (1-based indices) emitted as `silence` sentinels with `silence_confidence`. The bundled `silence_gated_window` and `tail_*` scenarios use it. With `pacing: audio` it windows the **audio actually received** instead, measures each window's silence (`silence_threshold_pct`, `silence_floor_dbfs`) and honours the session's `DetectionConfig`; see [`simulator/deepfake/README.md`](simulator/deepfake/README.md#timing-two-modes). The `audio_paced*` scenarios use it.
 
-> **Timing:** verdicts follow the scenario's **wall-clock** timeline from session start: they fire at their scheduled times whether or not audio arrives, and `stream.duration_ms` (not the audio received) bounds the session's windows. The audio is drained and only counted for `FinalResult.total_audio_ms`.
+> **Timing:** except under `backend_simulation.pacing: audio`, verdicts follow the scenario's **wall-clock** timeline from session start: they fire at their scheduled times whether or not audio arrives, and `stream.duration_ms` (not the audio received) bounds the session's windows. The audio is drained and only counted for `FinalResult.total_audio_ms`.
 
 VS Code with the Red Hat YAML extension auto-validates against the schema if the workspace `yaml.schemas` setting maps `examples/scenarios/**/*.yaml` to `examples/scenarios/scenario.schema.json` (already configured in the workspace settings).

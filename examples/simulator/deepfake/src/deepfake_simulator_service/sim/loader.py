@@ -72,6 +72,13 @@ class BackendSimulation:
     tail_strategy: str = "drop"  # "drop" | "extend" | "recompute"
     silent_windows: tuple[int, ...] = ()
     silence_confidence: float = 0.95
+    # "scheduled": wall-clock timeline over stream.duration_ms (historical).
+    # "audio": paced by the audio received, like aurigin-deepfake — see
+    # runner._run_audio_paced.
+    pacing: str = "scheduled"
+    # pacing="audio" only: measured-silence gate. None disables it.
+    silence_threshold_pct: float | None = 80.0
+    silence_floor_dbfs: float = -50.0
 
 
 @dataclass(frozen=True)
@@ -130,6 +137,13 @@ def _scenario_from_doc(doc: dict[str, Any], source: Path) -> Scenario:
             tail_strategy=str(backend_sim_doc.get("tail_strategy", "drop")),
             silent_windows=tuple(int(w) for w in backend_sim_doc.get("silent_windows", []) or []),
             silence_confidence=float(backend_sim_doc.get("silence_confidence", 0.95)),
+            pacing=str(backend_sim_doc.get("pacing", "scheduled")),
+            silence_threshold_pct=(
+                None
+                if backend_sim_doc.get("silence_threshold_pct", 80) is None
+                else float(backend_sim_doc.get("silence_threshold_pct", 80))
+            ),
+            silence_floor_dbfs=float(backend_sim_doc.get("silence_floor_dbfs", -50.0)),
         )
     return Scenario(
         id=sc["id"],
