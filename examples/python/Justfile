@@ -1,13 +1,15 @@
 # aurigin-protos Python example runner.
 #
-# Wraps the `uv run server|client|phone-call|phone-call-burst` invocations
+# Wraps the `uv run client|phone-call|phone-call-burst|…` invocations
 # documented in examples/README.md so devs don't need to memorise the CLI
-# flags. Deps resolve from public PyPI — no CodeArtifact auth required.
+# flags, plus `sim-*` recipes that start each simulator under
+# ../simulator/. Deps resolve from public PyPI — no CodeArtifact auth
+# required.
 #
 # ─── transport / TLS ────────────────────────────────────────────────────────
 # Three modes; pick the recipe family that matches your server:
 #
-#   default recipes (TLS) — `just server` / `just client` / `just phone-call`
+#   default recipes (TLS) — `just client` / `just phone-call`
 #                           Auto-pick up the committed self-signed certs in
 #                           ../certs/. Use these when both sides are this
 #                           repo's example server.
@@ -39,7 +41,13 @@
 #
 # Cheat sheet:
 #   just sync                          # uv sync (installs deps)
-#   just server                        # scenario-driven simulator on :50051
+#   just sim-deepfake                  # deepfake simulator, plaintext :50053, scenario `default`
+#   just sim-deepfake confidence_linear_ramp 50051   # pick scenario + port
+#   just sim-fingerprint               # fingerprint simulator, plaintext :50052
+#   just sim-replay                    # replay simulator, plaintext :50054
+#   just sim-asr                       # asr simulator, plaintext :50055
+#   just sim-recording                 # recording simulator, plaintext :50056
+#   just sim-orchestrator              # client.v1 orchestrator simulator, :50053
 #   just client                        # client → localhost:50051 (TLS)
 #   just client --target 127.0.0.1:50051       # client → custom target
 #   just client --csv /tmp/out.csv             # client + CSV export
@@ -122,9 +130,11 @@ default:
 #   just help client                  # client.py flags
 #   just help phone-call              # phone_call.py flags
 #   just help phone-call-burst        # phone_call_burst.py flags
-#   just help server                  # simulator flags
 #
-# Print the full CLI flag surface for ENTRY (client | phone-call | phone-call-burst | server).
+# Simulators take env vars, not flags — see each
+# ../simulator/<name>/README.md "Configuration" table.
+#
+# Print the full CLI flag surface for ENTRY (client | phone-call | phone-call-burst | scan-file | …).
 [group('help')]
 help ENTRY:
     @uv run {{ENTRY}} --help
@@ -149,16 +159,68 @@ clean:
 # ─── run ─────────────────────────────────────────────────────────────────────
 
 # The scenario-driven simulator lives in `examples/simulator/deepfake/`
-# now. `just server` used to run it from here; run it from that
-# directory instead:
-#   cd ../simulator/deepfake && uv run deepfake-simulator-service
-# or via docker-compose in that same directory. This recipe is kept
-# only to redirect anyone who muscle-memory-typed `just server`.
+# now. `just server` used to run it from here; use `just sim-deepfake`
+# (below) or run it from that directory. This recipe is kept only to
+# redirect anyone who muscle-memory-typed `just server`.
 [group('run')]
 server:
     @echo "server extracted to examples/simulator/deepfake/. Run:"
-    @echo "  cd ../simulator/deepfake && uv run deepfake-simulator-service"
+    @echo "  just sim-deepfake            # plaintext :50053, scenario 'default'"
+    @echo "  cd ../simulator/deepfake && uv run deepfake-simulator-service   # TLS :50051"
     @exit 1
+
+# ─── simulators ──────────────────────────────────────────────────────────────
+# Start a simulator from its own package under ../simulator/<name>/.
+# Plaintext by default: `TLS_CERT= TLS_KEY=` point TLS auto-detect at
+# nothing (each simulator otherwise picks up the committed self-signed
+# certs in ../certs/ and serves TLS). Plaintext is what a locally running
+# orchestrator (platform-backend-services) dials its consumers with.
+#
+# Ports follow the README convention so several simulators run side by
+# side. Deepfake defaults to :50053 rather than :50051 because a local
+# orchestrator holds :50051 for the SDK stream and points
+# DEEPFAKE_GRPC_URL at localhost:50053. Every recipe takes PORT as its
+# last argument to override:
+#   just sim-deepfake                          # scenario `default`, :50053
+#   just sim-deepfake fake_detected_rising_curve
+#   just sim-deepfake default 50051
+#   just sim-replay 60054
+# Simulator-specific knobs (WINDOW_MS, TURN_MS, …) are env vars — prefix
+# them: `WINDOW_MS=3000 just sim-fingerprint`. `just scenarios` lists the
+# deepfake scenario ids.
+
+# Deepfake simulator (scenario-driven), plaintext; SCENARIO = default scenario id.
+[group('simulators')]
+sim-deepfake SCENARIO="default" PORT="50053":
+    cd ../simulator/deepfake && PORT={{PORT}} TLS_CERT= TLS_KEY= SCENARIO_DEFAULT={{SCENARIO}} uv run deepfake-simulator-service
+
+# Fingerprint simulator (deterministic embeddings), plaintext.
+[group('simulators')]
+sim-fingerprint PORT="50052":
+    cd ../simulator/fingerprint && PORT={{PORT}} TLS_CERT= TLS_KEY= uv run fingerprint-simulator-service
+
+# Replay simulator (random scores), plaintext.
+[group('simulators')]
+sim-replay PORT="50054":
+    cd ../simulator/replay && PORT={{PORT}} TLS_CERT= TLS_KEY= uv run replay-simulator-service
+
+# ASR simulator (synthetic transcript turns), plaintext.
+[group('simulators')]
+sim-asr PORT="50055":
+    cd ../simulator/asr && PORT={{PORT}} TLS_CERT= TLS_KEY= uv run asr-simulator-service
+
+# Recording simulator, plaintext.
+[group('simulators')]
+sim-recording PORT="50056":
+    cd ../simulator/recording && PORT={{PORT}} TLS_CERT= TLS_KEY= uv run recording-simulator-service
+
+# Orchestrator simulator (aurigin.client.v1.AudioVerification, SDK surface; insecure only).
+# :50053 = its own default and `just orchestrator-client`'s default target. It
+# stands in for the whole orchestrator + backends chain, so it is not meant to
+# run alongside sim-deepfake (also :50053) — pass another port if you need both.
+[group('simulators')]
+sim-orchestrator PORT="50053":
+    cd ../simulator/orchestrator && PORT={{PORT}} uv run orchestrator-simulator-service
 
 # Pass any client.py flag as a trailing argument:
 #   just client                                          # default target
@@ -265,7 +327,7 @@ orchestrator-client *FLAGS:
 # List loadable scenarios as `<id>  <description>`.
 [group('scenarios')]
 scenarios:
-    @PYTHONPATH="../simulator/deepfake/src:$PYTHONPATH" uv run python -c "from deepfake_simulator_service.sim import load_scenarios; ss = load_scenarios('../scenarios'); [print(f'{s.id:38s}  {s.description}') for s in sorted(ss.values(), key=lambda s: s.id)]"
+    @PYTHONPATH="../simulator/deepfake/src:${PYTHONPATH:-}" uv run --extra test python -c "from deepfake_simulator_service.sim import load_scenarios; ss = load_scenarios('../scenarios'); [print(f'{s.id:38s}  {s.description}') for s in sorted(ss.values(), key=lambda s: s.id)]"
 
 # Defaults to a 10-second call so most curves fire ≥1 analysis even on short
 # scenarios. Pass any phone_call.py flag as a trailing argument:
@@ -303,11 +365,11 @@ phone-call-burst N SCENARIO_ID *FLAGS:
 # recipe signature changes.
 
 # Simulator now lives in `examples/simulator/deepfake/` — set MTLS=1 in
-# that directory instead:
+# that directory instead (TLS + client-cert auth, committed certs, :50051):
 #   cd ../simulator/deepfake && MTLS=1 uv run deepfake-simulator-service
 [group('mtls')]
 mtls-server:
-    @echo "server extracted to examples/simulator/deepfake/. Run:"
+    @echo "server extracted to examples/simulator/deepfake/. Run (mTLS on :50051):"
     @echo "  cd ../simulator/deepfake && MTLS=1 uv run deepfake-simulator-service"
     @exit 1
 

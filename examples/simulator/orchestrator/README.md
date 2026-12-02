@@ -42,6 +42,14 @@ to the call-service timeline and fans the event onto the pub/sub bus.
 - **No downstream dispatch** — the real orchestrator fans audio out to
   deepfake / fingerprint / recorder consumers over gRPC; this sim just
   replays canned messages in-process.
+- **No audio pacing** — the canned `Verdict` fires every 5 s of
+  **wall-clock** time while the stream is open, whether or not audio
+  arrives. The real orchestrator relays verdicts as its backends
+  produce them, i.e. per window of audio received.
+- **No `Notification` messages** — the real orchestrator also sends
+  `Notification`s (INFO for recording lifecycle and non-normal session
+  closes; WARNING for a failed recording). This sim only sends
+  `create_session_response`, `verdict` and `final_result`.
 - **`Verify` is UNIMPLEMENTED** — unary file verification lands with the
   real orchestrator; SDK smoke tests use `Stream` + half-close.
 - **No TLS** — insecure by default. Real deployments terminate TLS at
@@ -65,6 +73,11 @@ uv run orchestrator-simulator-service
 ```
 
 Default port `50053`; override with `PORT=…`.
+
+From `examples/python/`, `just sim-orchestrator` starts it on `:50053`,
+the port `just orchestrator-client` targets by default; pass another
+port as the argument, e.g. `just sim-orchestrator 50051` to sit where
+SDK clients expect the real orchestrator.
 
 ## Auth (mandatory by default)
 

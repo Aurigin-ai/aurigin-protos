@@ -58,17 +58,24 @@ Shared helpers (WAV reader, CSV writer, TLS auto-detect, signal-handler) live un
 cd examples/python
 
 just sync                                 # uv sync
-# The `just server` recipe is gone — the simulator lives in
-# examples/simulator/deepfake/ and is run from there. See that
-# directory's README for `uv run deepfake-simulator-service`
-# or `docker compose up`.
-just client                               # client → localhost:50051
-just client 127.0.0.1:50051               # client → aurigin-router backend-simulator
+just sim-deepfake                         # deepfake simulator, plaintext :50053, scenario `default`
+just sim-deepfake fake_detected_rising_curve 50051   # pick scenario + port
+just sim-fingerprint                      # fingerprint simulator, plaintext :50052
+just sim-replay                           # replay simulator, plaintext :50054
+just sim-asr                              # asr simulator, plaintext :50055
+just sim-recording                        # recording simulator, plaintext :50056
+just sim-orchestrator                     # client.v1 orchestrator simulator, :50053
+just scenarios                            # list deepfake scenario ids
+just client                               # client → localhost:50051 (TLS)
+just insecure-client --target localhost:50053      # client → plaintext sim-deepfake
+just client --target 127.0.0.1:50051      # client → aurigin-router backend-simulator
 just scan-file --file long.wav            # offline batch scan (parallel slices, no pacing)
 just scan-file-extreme --file long.wav    # 90 × 40 s slices — saturates dfs GPU on batched inference
 just scan-file-bench-no-vad --file long.wav   # extreme + per-session VAD off (GPU-only bench floor)
 just smoke                                # end-to-end pytest (spawns the simulator as a subprocess)
 ```
+
+The `sim-*` recipes start each simulator **in plaintext** (`TLS_CERT= TLS_KEY=` disable the TLS auto-detect), which is how a locally running orchestrator in `platform-backend-services` dials its consumers. Each takes the port as its last argument. `sim-deepfake` defaults to `:50053` because a local orchestrator holds `:50051` and points `DEEPFAKE_GRPC_URL` at `localhost:50053`. Simulator-specific settings are env vars, e.g. `WINDOW_MS=3000 just sim-fingerprint`; see each simulator's README. Point TLS clients (`just client`, `just phone-call`) at a TLS simulator, and plaintext ones (`just insecure-*`) at a `sim-*` one.
 
 ### For a downstream service
 
@@ -889,6 +896,10 @@ Drop-in YAML files under `examples/scenarios/`. Names match the `scenario.id` fi
 | `confidence_oscillating` | Confidence wobbles around 0.5 for 30 s. Use to test debounce / hysteresis logic. |
 | `duplicate_detection` | Same `FAKE_DETECTED` event emitted twice (8 s and 8.05 s). Verifies the client deduplicates by content rather than blindly trusting the wire. |
 | `stream_ends_no_verdict` | Curve disabled, no events. `FinalResult` arrives with `overall_label=unknown`, `analysis_count=0`. |
+| `silence_gated_window` | 15 s stream, 3 s interval; window 2 is emitted as a `silence` sentinel (score 0), mirroring aurigin-deepfake's VAD gate. Tests silence rendering and its exclusion from the final aggregate. |
+| `tail_dropped_below_min` | 10.001 s clip, 5 s interval: the 1 ms tail is below `min_analysis_duration_ms` and is dropped (`tail_strategy: drop`, the real service's default). |
+| `tail_extended_full_coverage` | Same clip: the tail is folded into the last window (`tail_strategy: extend`), so that window runs 5001 ms and coverage is total. |
+| `tail_recomputed_full_coverage` | Same clip: the last window slides back to end-of-stream (`tail_strategy: recompute`), staying exactly 5000 ms while covering the tail. |
 | `grpc_deadline_exceeded` | gRPC `DEADLINE_EXCEEDED` at 8 s before the first curve sample fires. Tests premature-termination handling. |
 | `grpc_unavailable_midstream` | gRPC `UNAVAILABLE` at 15 s after ~14 analysis samples. Tests client reconnect / retry. |
 | `model_timeout_event_error` | Event-level `ERROR` mid-stream (not a gRPC fault). Stream stays open; curve continues afterwards. |
@@ -914,6 +925,10 @@ confidence_curve:
   to:   { at_ms: 10000, fake_probability: 0.90 }
 ```
 
-Optional blocks the schema accepts: `random.seed` (deterministic RNG), `network.{base_latency_ms,jitter_ms,...}` (per-emission latency), `grpc.{initial_metadata,trailing_metadata,terminate_at_ms,status_code,status_message}` (fault injection), `events[]` (explicit `CONFIDENCE_UPDATE` / `FAKE_DETECTED` / `ERROR` at specific `at_ms`). See the bundled scenarios for working examples of each.
+Optional blocks the schema accepts: `random.seed` (deterministic RNG), `network.{base_latency_ms,jitter_ms,...}` (per-emission latency), `grpc.{initial_metadata,trailing_metadata,terminate_at_ms,status_code,status_message}` (fault injection), `events[]` (explicit `CONFIDENCE_UPDATE` / `FAKE_DETECTED` / `ERROR` at specific `at_ms`), and `backend_simulation` (see below). See the bundled scenarios for working examples of each.
+
+`backend_simulation` replaces the curve's fixed `emit_every_ms` cadence with aurigin-deepfake's own windowing over `stream.duration_ms`: one analysis per `analysis_interval_ms`, an end-of-stream tail handled per `tail_strategy` (`drop` / `extend` / `recompute`) when it is shorter than `min_analysis_duration_ms`, and `silent_windows` (1-based indices) emitted as `silence` sentinels with `silence_confidence`. The bundled `silence_gated_window` and `tail_*` scenarios use it.
+
+> **Timing:** verdicts follow the scenario's **wall-clock** timeline from session start: they fire at their scheduled times whether or not audio arrives, and `stream.duration_ms` (not the audio received) bounds the session's windows. The audio is drained and only counted for `FinalResult.total_audio_ms`.
 
 VS Code with the Red Hat YAML extension auto-validates against the schema if the workspace `yaml.schemas` setting maps `examples/scenarios/**/*.yaml` to `examples/scenarios/scenario.schema.json` (already configured in the workspace settings).

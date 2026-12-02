@@ -39,7 +39,14 @@ uv run replay-simulator-service
 Default port `50051`; override with `PORT=…`. Auto-detects
 `examples/certs/server.{crt,key}` for TLS-by-default when running from
 the repo tree — the same committed self-signed certs the deepfake +
-fingerprint simulators use.
+fingerprint simulators use. Set `TLS_CERT= TLS_KEY=` (empty) to serve
+plaintext, which is how a locally running orchestrator dials its
+consumers:
+
+```bash
+# from examples/python/ — plaintext on :50054
+just sim-replay
+```
 
 ## Configuration
 
@@ -48,7 +55,7 @@ fingerprint simulators use.
 | `PORT` | `50051` | gRPC listen port. |
 | `WINDOW_MS` | `3000` | Window length in ms. Matches the real replay-service's `ANALYSIS_INTERVAL_S * 1000`. The halo-3 model is trained on 3.0-s windows; changing this silently degrades accuracy for anything but simulator-side stream tests. |
 | `DECISION_THRESHOLD` | `0.5` | `score >= this` → `REPLAY_LABEL_REPLAY`, below → `REPLAY_LABEL_GENUINE`. |
-| `TLS_CERT` / `TLS_KEY` | `<repo>/examples/certs/server.{crt,key}` | Server TLS keypair. Present → TLS; absent → insecure. |
+| `TLS_CERT` / `TLS_KEY` | `<repo>/examples/certs/server.{crt,key}` | Server TLS keypair. Both files present → TLS; otherwise insecure. Set them empty to force plaintext. |
 | `TLS_CLIENT_CA` | `<repo>/examples/certs/client.crt` | Client-cert trust anchor when `MTLS=1`. |
 | `MTLS` | (unset) | `1` / `true` / `yes` → require client cert chaining to `TLS_CLIENT_CA`. |
 
@@ -72,6 +79,17 @@ Emits `DetectReplayResponse.oneof response`:
 - `final_result` — once, at stream close. Aggregates: mean score
   (`overall_score`), worst-case label (`overall_label` — REPLAY wins),
   and analysis counter.
+
+Results are paced by the **audio received**: one `analysis_result` per
+completed `WINDOW_MS` of audio. No audio, no results.
+
+**End of stream:** a leftover shorter than `WINDOW_MS` is dropped
+silently. The real aurigin-replay applies `MIN_ANALYSIS_DURATION_S`
+(3.0 s in the dev deployment) and `TAIL_STRATEGY` (`drop` /
+`extend` / `recompute`, same semantics as aurigin-deepfake). Its VAD
+silence gate is **off by default** (replay cues live in the silence
+around speech), so the simulator scoring every window regardless of
+content matches the default deployment.
 
 ## Ports
 

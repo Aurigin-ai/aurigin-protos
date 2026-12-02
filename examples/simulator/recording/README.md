@@ -35,7 +35,13 @@ uv run recording-simulator-service
 Default port `50051`; override with `PORT=…`. Auto-detects
 `examples/certs/server.{crt,key}` for TLS-by-default when running from
 the repo tree — the same committed self-signed certs the deepfake +
-fingerprint + replay simulators use.
+fingerprint + replay simulators use. Set `TLS_CERT= TLS_KEY=` (empty)
+to serve plaintext:
+
+```bash
+# from examples/python/ — plaintext on :50056
+just sim-recording
+```
 
 ## Configuration
 

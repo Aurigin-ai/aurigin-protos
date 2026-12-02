@@ -42,7 +42,13 @@ uv run fingerprint-simulator-service
 Default port `50051`; override with `PORT=…`. Auto-detects
 `examples/certs/server.{crt,key}` for TLS-by-default when running from
 the repo tree — the same committed self-signed certs the deepfake
-simulator uses.
+simulator uses. Set `TLS_CERT= TLS_KEY=` (empty) to serve plaintext,
+which is how a locally running orchestrator dials its consumers:
+
+```bash
+# from examples/python/ — plaintext on :50052
+just sim-fingerprint
+```
 
 ## Configuration
 
@@ -51,7 +57,7 @@ simulator uses.
 | `PORT` | `50051` | gRPC listen port. |
 | `WINDOW_MS` | `5000` | Window length in ms. Matches the real fingerprint-service's `MODEL_WINDOW_SECONDS * 1000`. Change only for testing client-side windowing behaviour. |
 | `EMBEDDING_DIM` | `768` | Dimensionality of the returned unit vectors. Matches `microsoft/wavlm-base-plus`. |
-| `TLS_CERT` / `TLS_KEY` | `<repo>/examples/certs/server.{crt,key}` | Server TLS keypair. Present → TLS; absent → insecure. |
+| `TLS_CERT` / `TLS_KEY` | `<repo>/examples/certs/server.{crt,key}` | Server TLS keypair. Both files present → TLS; otherwise insecure. Set them empty to force plaintext. |
 | `TLS_CLIENT_CA` | `<repo>/examples/certs/client.crt` | Client-cert trust anchor when `MTLS=1`. |
 | `MTLS` | (unset) | `1` / `true` / `yes` → require client cert chaining to `TLS_CLIENT_CA`. |
 
@@ -66,6 +72,17 @@ Accepts `ExtractFingerprintRequest.oneof request`:
   `S32LE`, `F32LE`, `PCMU`, `PCMA`. `OPUS` returns `UNIMPLEMENTED`
   (matches the real service's codec support). No legacy
   `twilio.AudioBuffer` fork — the fingerprint proto never carried it.
+
+Embeddings are paced by the **audio received**: one `EmbeddingResult`
+per completed `WINDOW_MS` of audio, with `audio_offset_ms` /
+`duration_ms` in audio time. No audio, no embeddings.
+
+**End of stream:** a leftover shorter than `WINDOW_MS` is dropped
+silently. The real aurigin-fingerprint instead analyses a leftover of
+at least `min_analysis_duration_s` (1.0 s) as its own shorter window,
+and supports `tail_strategy: drop | extend | recompute` like
+aurigin-deepfake. Like the real service, the simulator does no
+silence gating.
 
 ## Ports
 
