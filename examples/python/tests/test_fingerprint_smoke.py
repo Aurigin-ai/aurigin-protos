@@ -31,6 +31,8 @@ import pytest
 EXAMPLES_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = EXAMPLES_DIR.parent.parent
 SIMULATOR_SRC = REPO_ROOT / "examples" / "simulator" / "fingerprint" / "src"
+# Shared simulator helpers (aurigin-simulator-common), imported by the simulator.
+SHARED_SRC = REPO_ROOT / "examples" / "simulator" / "_shared" / "src"
 
 
 def _free_port() -> int:
@@ -65,6 +67,7 @@ def env() -> dict[str, str]:
                 str(REPO_ROOT / "gen" / "py"),
                 str(EXAMPLES_DIR),
                 str(SIMULATOR_SRC),
+                str(SHARED_SRC),
                 os.environ.get("PYTHONPATH", ""),
             ]
         ),

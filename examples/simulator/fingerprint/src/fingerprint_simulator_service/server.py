@@ -15,6 +15,14 @@ machine, useful for:
 - Client-side integration tests that exercise the full stream shape
   without needing a real GPU-backed backend.
 
+Windows are paced by the audio received and the end-of-stream tail is
+handled like the real aurigin-fingerprint (shared AudioWindower from
+examples/simulator/_shared): a tail of at least MIN_ANALYSIS_MS gets one
+last, shorter embedding; a shorter one is dropped / extended /
+recomputed per TAIL_STRATEGY. FingerprintConfig overrides (tail_strategy,
+min_analysis_duration_s) apply per session. Like the real service there
+is no silence gating.
+
 Zero scenarios, zero YAML, zero fault injection — deliberately minimal.
 Add those systems if / when embedding-behaviour variation becomes a
 real testing need.
@@ -22,6 +30,8 @@ real testing need.
 Env vars:
     PORT               gRPC listen port                                (default 50051)
     WINDOW_MS          window length in ms (matches fingerprint-service) (default 5000)
+    MIN_ANALYSIS_MS    shortest tail analysed on its own, in ms        (default 1000, = min_analysis_duration_s)
+    TAIL_STRATEGY      drop | extend | recompute                        (default drop)
     EMBEDDING_DIM      dimensionality of the returned unit vectors    (default 768)
     MODEL_NAME         value echoed on CreateSessionResponse          (default "wavlm-sim")
     MODEL_VERSION      value echoed on CreateSessionResponse + FinalResult (default "0.0.0-sim")
@@ -38,11 +48,9 @@ import sys
 from pathlib import Path
 
 import grpc
-
 from aurigin.fingerprint.v1 import fingerprint_pb2 as pb
 from aurigin.fingerprint.v1 import fingerprint_pb2_grpc as pb_grpc
-from aurigin.media.v1 import audio_frame_pb2 as af_pb
-
+from aurigin_simulator_common import AudioWindower, TailStrategy, bytes_per_sample
 
 # Default paths resolve to the shared examples/ tree so the same certs
 # used by the deepfake simulator are reused here without duplication.
@@ -55,20 +63,6 @@ from aurigin.media.v1 import audio_frame_pb2 as af_pb
 #     → parents[4] = examples/
 _EXAMPLES_DIR = Path(__file__).resolve().parents[4]
 DEFAULT_TLS_DIR = _EXAMPLES_DIR / "certs"
-
-
-# Bytes-per-sample table for the codecs the simulator accepts on the
-# wire. Kept in sync with aurigin.media.v1.AudioCodec. Uncoded codecs
-# (OPUS) are rejected before this table is consulted.
-_BYTES_PER_SAMPLE: dict[int, int] = {
-    af_pb.AUDIO_CODEC_S16LE: 2,
-    af_pb.AUDIO_CODEC_S16BE: 2,
-    af_pb.AUDIO_CODEC_S24LE: 3,
-    af_pb.AUDIO_CODEC_S32LE: 4,
-    af_pb.AUDIO_CODEC_F32LE: 4,
-    af_pb.AUDIO_CODEC_PCMU: 1,
-    af_pb.AUDIO_CODEC_PCMA: 1,
-}
 
 
 def _synthetic_embedding(payload: bytes, dim: int) -> bytes:
@@ -140,11 +134,35 @@ class FingerprintImpl(pb_grpc.FingerprintServicer):
         embedding_dim: int,
         model_name: str,
         model_version: str,
+        *,
+        min_analysis_ms: int = 1000,
+        tail_strategy: TailStrategy = TailStrategy.DROP,
     ) -> None:
         self._window_ms = window_ms
         self._embedding_dim = embedding_dim
         self._model_name = model_name
         self._model_version = model_version
+        self._min_analysis_ms = min_analysis_ms
+        self._tail_strategy = tail_strategy
+
+    def _session_settings(self, req) -> tuple[int, TailStrategy, list[str]]:
+        """(min_analysis_ms, tail_strategy, overrides) — env defaults, then FingerprintConfig."""
+        min_ms, tail, overrides = self._min_analysis_ms, self._tail_strategy, []
+        if req.HasField("config"):
+            cfg = req.config
+            fields = cfg.DESCRIPTOR.fields_by_name
+            if "min_analysis_duration_s" in fields and cfg.HasField("min_analysis_duration_s"):
+                if cfg.min_analysis_duration_s > 0:
+                    min_ms = int(round(cfg.min_analysis_duration_s * 1000))
+                    overrides.append("min_analysis_duration_s")
+            if "tail_strategy" in fields and cfg.HasField("tail_strategy"):
+                mapped = {1: TailStrategy.DROP, 2: TailStrategy.EXTEND, 3: TailStrategy.RECOMPUTE}.get(
+                    int(cfg.tail_strategy)
+                )
+                if mapped is not None:
+                    tail = mapped
+                    overrides.append("tail_strategy")
+        return min_ms, tail, overrides
 
     async def ExtractFingerprint(self, request_iterator, context):  # noqa: N802 - gRPC RPC name
         peer = context.peer() if context else "?"
@@ -152,11 +170,21 @@ class FingerprintImpl(pb_grpc.FingerprintServicer):
         # Kept short (sim-<8 hex>) matching the deepfake simulator's convention
         # so grep patterns work across both sims.
         session_id: str = ""
-        total_audio_ms: int = 0
         embedding_count: int = 0
-        window_buf = bytearray()
-        window_bytes_target: int | None = None
-        window_offset_ms: int = 0
+        min_ms, tail = self._min_analysis_ms, self._tail_strategy
+        windower: AudioWindower | None = None
+
+        def _embedding(window) -> pb.ExtractFingerprintResponse:
+            embedding = _synthetic_embedding(window.data, self._embedding_dim)
+            return pb.ExtractFingerprintResponse(
+                embedding_result=pb.EmbeddingResult(
+                    audio_offset_ms=window.offset_ms,
+                    duration_ms=window.duration_ms,
+                    embedding=embedding,
+                    fingerprint_code=hashlib.sha256(embedding).hexdigest()[:16],
+                    dim=self._embedding_dim,
+                ),
+            )
 
         async for req in request_iterator:
             kind = req.WhichOneof("request")
@@ -166,8 +194,13 @@ class FingerprintImpl(pb_grpc.FingerprintServicer):
                 # Log the inbound call before the runner starts so the operator
                 # sees which session was accepted. Matches the deepfake sim's
                 # [incoming] line for cross-sim grep parity.
+                min_ms, tail, overrides = self._session_settings(req.create_session_request)
                 print(f"[incoming] peer={peer} | fingerprint sim", file=sys.stderr, flush=True)
-                print(f"[{session_id}] start", file=sys.stderr, flush=True)
+                print(
+                    f"[{session_id}] start | window={self._window_ms}ms | min_tail={min_ms}ms | tail={tail.value}"
+                    + (f" | overrides={','.join(overrides)}" if overrides else ""),
+                    file=sys.stderr, flush=True,
+                )
                 yield pb.ExtractFingerprintResponse(
                     create_session_response=pb.CreateSessionResponse(
                         session_id=session_id,
@@ -183,8 +216,7 @@ class FingerprintImpl(pb_grpc.FingerprintServicer):
                 continue
 
             af = req.audio_frame
-            bps = _BYTES_PER_SAMPLE.get(af.codec)
-            if bps is None:
+            if bytes_per_sample(af.codec) is None:
                 await context.abort(
                     grpc.StatusCode.UNIMPLEMENTED,
                     f"codec {af.codec} not supported by fingerprint simulator",
@@ -197,45 +229,30 @@ class FingerprintImpl(pb_grpc.FingerprintServicer):
                 )
                 return
 
-            # First real audio frame pins the window byte-target — every codec
-            # + rate + channel combo produces a different bytes-per-window
-            # figure, and we don't force clients to hold codec stable within
-            # a session (matches how the real fingerprint-service accepts
-            # AudioFrame per-message).
-            if window_bytes_target is None:
-                window_bytes_target = int(
-                    af.sample_rate_hz * af.channels * bps * (self._window_ms / 1000.0)
+            if windower is None:
+                windower = AudioWindower(self._window_ms, min_analysis_ms=min_ms, tail_strategy=tail)
+            try:
+                # Every full window of audio received → one EmbeddingResult. A
+                # single frame carrying several windows (offline scan) emits
+                # several embeddings at once.
+                windows = windower.feed(
+                    af.payload, codec=af.codec, sample_rate_hz=af.sample_rate_hz, channels=af.channels
                 )
-
-            window_buf.extend(af.payload)
-            frame_ms = int(
-                len(af.payload) / (af.sample_rate_hz * af.channels * bps) * 1000.0
-            )
-            total_audio_ms += frame_ms
-
-            # Flush every full window. A single AudioFrame that carries
-            # more than one window's worth of audio (e.g. offline scan)
-            # emits multiple EmbeddingResults in one loop iteration.
-            while window_bytes_target and len(window_buf) >= window_bytes_target:
-                chunk = bytes(window_buf[:window_bytes_target])
-                del window_buf[:window_bytes_target]
-                embedding = _synthetic_embedding(chunk, self._embedding_dim)
-                fp_code = hashlib.sha256(embedding).hexdigest()[:16]
-                yield pb.ExtractFingerprintResponse(
-                    embedding_result=pb.EmbeddingResult(
-                        audio_offset_ms=window_offset_ms,
-                        duration_ms=self._window_ms,
-                        embedding=embedding,
-                        fingerprint_code=fp_code,
-                        dim=self._embedding_dim,
-                    ),
-                )
+            except ValueError as exc:  # audio format changed mid-stream
+                await context.abort(grpc.StatusCode.INVALID_ARGUMENT, str(exc))
+                return
+            for window in windows:
+                yield _embedding(window)
                 embedding_count += 1
-                window_offset_ms += self._window_ms
 
-        # Stream closed. Emit terminal FinalResult with observability
-        # counters — no aggregate embedding / similarity / verdict, matches
-        # the proto's design intent.
+        # Stream closed: tail per TAIL_STRATEGY, then the terminal FinalResult
+        # with observability counters — no aggregate embedding / similarity /
+        # verdict, matches the proto's design intent.
+        for window in windower.flush() if windower is not None else []:
+            yield _embedding(window)
+            embedding_count += 1
+        total_audio_ms = windower.total_ms if windower is not None else 0
+        dropped_ms = windower.dropped_ms if windower is not None else 0
         yield pb.ExtractFingerprintResponse(
             final_result=pb.FinalResult(
                 total_audio_ms=total_audio_ms,
@@ -244,7 +261,8 @@ class FingerprintImpl(pb_grpc.FingerprintServicer):
             ),
         )
         print(
-            f"[{session_id or 'sim-anon'}] end | total={total_audio_ms}ms | embeddings={embedding_count}",
+            f"[{session_id or 'sim-anon'}] end | total={total_audio_ms}ms | embeddings={embedding_count} "
+            f"| tail_dropped={dropped_ms}ms",
             file=sys.stderr, flush=True,
         )
 
@@ -255,6 +273,9 @@ async def _serve_async(
     embedding_dim: int,
     model_name: str,
     model_version: str,
+    *,
+    min_analysis_ms: int = 1000,
+    tail_strategy: TailStrategy = TailStrategy.DROP,
 ) -> None:
     server = grpc.aio.server()
     pb_grpc.add_FingerprintServicer_to_server(
@@ -263,6 +284,8 @@ async def _serve_async(
             embedding_dim=embedding_dim,
             model_name=model_name,
             model_version=model_version,
+            min_analysis_ms=min_analysis_ms,
+            tail_strategy=tail_strategy,
         ),
         server,
     )
@@ -290,7 +313,8 @@ async def _serve_async(
     await server.start()
     print(
         f"Fingerprint simulator listening on :{port} | "
-        f"window_ms={window_ms} | embedding_dim={embedding_dim} | "
+        f"window_ms={window_ms} | min_analysis_ms={min_analysis_ms} | tail={tail_strategy.value} | "
+        f"embedding_dim={embedding_dim} | "
         f"model={model_name}@{model_version} | transport={tls_status}",
         file=sys.stderr, flush=True,
     )
@@ -319,12 +343,23 @@ def serve(port: int = 50051) -> None:
     embedding_dim = int(os.environ.get("EMBEDDING_DIM", "768"))
     model_name = os.environ.get("MODEL_NAME", "wavlm-sim")
     model_version = os.environ.get("MODEL_VERSION", "0.0.0-sim")
+    # Real aurigin-fingerprint defaults: min_analysis_duration_s=1.0, tail_strategy=drop.
+    min_analysis_ms = int(os.environ.get("MIN_ANALYSIS_MS", "1000"))
+    tail_strategy = TailStrategy.parse(os.environ.get("TAIL_STRATEGY", "drop"))
     # Same event-loop pattern as the deepfake simulator — see its server.py
     # for why we don't use asyncio.run().
     loop = asyncio.new_event_loop()
     try:
         loop.run_until_complete(
-            _serve_async(port, window_ms, embedding_dim, model_name, model_version)
+            _serve_async(
+                port,
+                window_ms,
+                embedding_dim,
+                model_name,
+                model_version,
+                min_analysis_ms=min_analysis_ms,
+                tail_strategy=tail_strategy,
+            )
         )
     finally:
         loop.close()

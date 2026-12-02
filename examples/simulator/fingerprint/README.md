@@ -56,6 +56,8 @@ just sim-fingerprint
 |---|---|---|
 | `PORT` | `50051` | gRPC listen port. |
 | `WINDOW_MS` | `5000` | Window length in ms. Matches the real fingerprint-service's `MODEL_WINDOW_SECONDS * 1000`. Change only for testing client-side windowing behaviour. |
+| `MIN_ANALYSIS_MS` | `1000` | Shortest end-of-stream tail that gets its own (shorter) embedding. Matches the real service's `min_analysis_duration_s`. |
+| `TAIL_STRATEGY` | `drop` | What happens to a tail shorter than `MIN_ANALYSIS_MS`: `drop` (default, like the real service), `extend` (folded into the last window), `recompute` (last window slides back to end-of-stream). |
 | `EMBEDDING_DIM` | `768` | Dimensionality of the returned unit vectors. Matches `microsoft/wavlm-base-plus`. |
 | `TLS_CERT` / `TLS_KEY` | `<repo>/examples/certs/server.{crt,key}` | Server TLS keypair. Both files present → TLS; otherwise insecure. Set them empty to force plaintext. |
 | `TLS_CLIENT_CA` | `<repo>/examples/certs/client.crt` | Client-cert trust anchor when `MTLS=1`. |
@@ -77,12 +79,21 @@ Embeddings are paced by the **audio received**: one `EmbeddingResult`
 per completed `WINDOW_MS` of audio, with `audio_offset_ms` /
 `duration_ms` in audio time. No audio, no embeddings.
 
-**End of stream:** a leftover shorter than `WINDOW_MS` is dropped
-silently. The real aurigin-fingerprint instead analyses a leftover of
-at least `min_analysis_duration_s` (1.0 s) as its own shorter window,
-and supports `tail_strategy: drop | extend | recompute` like
-aurigin-deepfake. Like the real service, the simulator does no
-silence gating.
+**End of stream**, like the real aurigin-fingerprint: a tail of at
+least `MIN_ANALYSIS_MS` (1 s) gets one last, shorter embedding; a
+shorter tail is handled per `TAIL_STRATEGY`. With 11 s of audio:
+(0, 5000), (5000, 5000), (10000, 1000). With 10.5 s: (0, 5000),
+(5000, 5000) and the 0.5 s tail dropped (`drop`), or (5500, 5000) as the
+last window (`recompute`), or (5000, 5500) (`extend`).
+
+**Per-session overrides:** `CreateSessionRequest.config`
+(`FingerprintConfig`) `tail_strategy` and `min_analysis_duration_s` take
+precedence over the env defaults, as in the real service. The `start`
+log line shows the effective values and which ones the client set.
+
+Like the real service, the simulator does no silence gating: silent
+windows get embeddings too. The windowing lives in the shared
+[`../_shared`](../_shared/README.md) package (`AudioWindower`).
 
 ## Ports
 
