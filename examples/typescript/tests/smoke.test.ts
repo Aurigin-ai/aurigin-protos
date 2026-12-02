@@ -289,7 +289,7 @@ function startFingerprintServer(port: number): ChildProcess {
       env: {
         ...process.env,
         PORT: String(port),
-        PYTHONPATH: [GEN_PY, FINGERPRINT_SIMULATOR_SRC, process.env.PYTHONPATH ?? ""].join(path.delimiter),
+        PYTHONPATH: [GEN_PY, FINGERPRINT_SIMULATOR_SRC, SHARED_SRC, process.env.PYTHONPATH ?? ""].join(path.delimiter),
       },
       stdio: ["ignore", "pipe", "pipe"],
     },
@@ -389,7 +389,7 @@ function startAsrServer(port: number): ChildProcess {
       env: {
         ...process.env,
         PORT: String(port),
-        PYTHONPATH: [GEN_PY, ASR_SIMULATOR_SRC, process.env.PYTHONPATH ?? ""].join(path.delimiter),
+        PYTHONPATH: [GEN_PY, ASR_SIMULATOR_SRC, SHARED_SRC, process.env.PYTHONPATH ?? ""].join(path.delimiter),
       },
       stdio: ["ignore", "pipe", "pipe"],
     },
