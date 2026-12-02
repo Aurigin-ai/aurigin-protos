@@ -302,6 +302,26 @@ def _use_tls(target: str, mode: str) -> bool:
     return True
 
 
+def _notification_type(n_type: int) -> str:
+    """`NOTIFICATION_TYPE_ACTION_FIRED` → `ACTION_FIRED` (unknown values: the number)."""
+    try:
+        return pb.Notification.NotificationType.Name(n_type).removeprefix("NOTIFICATION_TYPE_")
+    except ValueError:
+        return str(n_type)
+
+
+def _print_notification(n) -> None:
+    """One NOTICE line, then the attributes (sorted, one `key=value` line).
+
+    Attributes carry the useful fields: recording_id / blob_uri / sha256 for
+    recording notices, rule_name / result / score for ACTION_FIRED alerts,
+    consumer / model for consumer-session notices.
+    """
+    print(f"NOTICE  | type={_notification_type(n.type)} message={n.message!r}")
+    if n.attributes:
+        print("        | " + " ".join(f"{k}={v}" for k, v in sorted(n.attributes.items())))
+
+
 def _attr_suffix(endpoint: int, track_id: str) -> str:
     """Format attribution for printed output; empty when neither is set."""
     parts: list[str] = []
@@ -352,8 +372,7 @@ async def _run_session(stub, request_iter, label: str, metadata) -> None:
                     f"{_attr_suffix(fv.endpoint, fv.track_id)}",
                 )
             elif kind == "notification":
-                n = resp.notification
-                print(f"NOTICE  | type={n.type} message={n.message!r}")
+                _print_notification(resp.notification)
             elif kind == "final_result":
                 f = resp.final_result
                 print(f"FINAL   | total_audio_ms={f.total_audio_ms}")

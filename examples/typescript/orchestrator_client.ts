@@ -245,6 +245,29 @@ function makeFrameRequest(
   return { clientAudioFrame };
 }
 
+// aurigin.client.v1.Notification.NotificationType, by wire value. A plain
+// table (no generated-code import) so unknown future values still print.
+const NOTIFICATION_TYPE_LABEL: Record<number, string> = {
+  0: "UNSPECIFIED",
+  1: "WARNING",
+  2: "INFO",
+  3: "ACTION_FIRED",
+  4: "QUOTA_WARN",
+};
+
+// One NOTICE line, then the attributes (sorted, one `key=value` line):
+// recording_id / blob_uri / sha256 for recording notices, rule_name /
+// result / score for ACTION_FIRED alerts, consumer / model for
+// consumer-session notices.
+function printNotification(n: { type: number; message: string; attributes: { [key: string]: string } }): void {
+  const type = NOTIFICATION_TYPE_LABEL[n.type] ?? String(n.type);
+  console.log(`NOTICE  | type=${type} message=${JSON.stringify(n.message)}`);
+  const attrs = Object.entries(n.attributes ?? {}).sort(([a], [b]) => a.localeCompare(b));
+  if (attrs.length > 0) {
+    console.log(`        | ${attrs.map(([k, v]) => `${k}=${v}`).join(" ")}`);
+  }
+}
+
 function attrSuffix(endpoint: number | undefined, trackId: string | undefined): string {
   const parts: string[] = [];
   if (endpoint && endpoint !== Endpoint.ENDPOINT_UNSPECIFIED) {
@@ -358,8 +381,7 @@ async function run(args: Args): Promise<void> {
           attrSuffix(fv.endpoint, fv.trackId)
         );
       } else if (resp.notification) {
-        const n = resp.notification;
-        console.log(`NOTICE  | type=${n.type} message=${JSON.stringify(n.message)}`);
+        printNotification(resp.notification);
       } else if (resp.finalResult) {
         const f = resp.finalResult;
         console.log(`FINAL   | total_audio_ms=${f.totalAudioMs}`);
