@@ -13,6 +13,73 @@ Reference snippets showing how to consume the generated packages.
 > server", read: `cd examples/simulator/deepfake && uv run
 > deepfake-simulator-service` (or `docker compose up`).
 
+## Simulators
+
+Every service a client or the orchestrator talks to has a simulator
+under [`simulator/`](simulator/). Each one speaks the real wire contract,
+runs with `uv` or Docker, needs no GPU or model, and mirrors **when** the
+real service answers, not what a model would decide.
+
+| Simulator | Mirrors | `just` recipe (plaintext) | Answers |
+|---|---|---|---|
+| [`deepfake`](simulator/deepfake/) | aurigin-deepfake | `sim-deepfake [SCENARIO] [PORT]` → `:50053` | Scenario `pacing: audio`: one verdict per 5 s of audio received, windows over 80 % silence → `silence`. Default `pacing: scheduled`: on the scenario's wall-clock timeline. |
+| [`fingerprint`](simulator/fingerprint/) | aurigin-fingerprint | `sim-fingerprint [PORT]` → `:50052` | One deterministic embedding per 5 s of audio |
+| [`replay`](simulator/replay/) | aurigin-replay | `sim-replay [PORT]` → `:50054` | One random score per 3 s of audio; silence gate off unless `SILENCE_THRESHOLD_PCT` is set |
+| [`asr`](simulator/asr/) | aurigin-asr | `sim-asr` / `sim-asr-vad [PORT]` → `:50055` | `TURN_MODE=fixed`: a turn every 2 s of audio. `TURN_MODE=vad`: turns cut on pauses, like the real TurnCutter |
+| [`recording`](simulator/recording/) | PBS recorder-service | `sim-recording [PORT]` → `:50056` | Same messages, ids and URIs as the recorder; writes no file |
+| [`orchestrator`](simulator/orchestrator/) | PBS orchestrator, `client.v1` | `sim-orchestrator [PORT]` → `:50053` | `SIM_PACING=audio` (default): per-leg verdicts per 5 s of audio, consumer / recording notifications, `ACTION_FIRED` alerts, per-consumer final result. `SIM_PACING=wallclock`: historical canned verdicts |
+
+`sim-deepfake` and `sim-orchestrator` both default to `:50053` (a local
+PBS orchestrator dials deepfake there; `orchestrator-client` defaults to
+it), so pass a port when running both.
+
+### Paced by audio, like the real services
+
+The analyzers don't answer on a timer: they buffer audio and answer once
+a window's worth has **arrived**. Stream 12 s in one burst and you get
+the same verdicts as streaming it in real time, just sooner; stream
+nothing and you get nothing. The audio-paced modes above copy that,
+with the real services' defaults:
+
+| | deepfake | fingerprint | replay | orchestrator (deepfake consumer) |
+|---|---|---|---|---|
+| Window | 5000 ms | 5000 ms (`WINDOW_MS`) | 3000 ms (`WINDOW_MS`) | 5000 ms (`SIM_WINDOW_MS`) |
+| Shortest tail analysed | 1000 ms | 1000 ms (`MIN_ANALYSIS_MS`) | 3000 ms (`MIN_ANALYSIS_MS`) | 1000 ms |
+| Shorter tail | `drop` | `drop` (`TAIL_STRATEGY`) | `drop` (`TAIL_STRATEGY`) | dropped |
+| Silence gate | 80 % | none | off (`SILENCE_THRESHOLD_PCT`) | 80 % (`SIM_SILENCE_THRESHOLD_PCT`) |
+
+`TAIL_STRATEGY` takes the same values as aurigin-deepfake: `drop`,
+`extend` (tail folded into the last window), `recompute` (last window
+slides back to end-of-stream). Offsets and durations in every result are
+**audio time**. Silence is measured by energy (frames under -50 dBFS),
+not a VAD model, so a WAV with real pauses gives `silence` windows where
+the real service would.
+
+The shared code (windowing, codecs, silence, turn cutting, the alert
+rule) lives in [`simulator/_shared/`](simulator/_shared/)
+(`aurigin-simulator-common`, stdlib only), so all simulators cut audio
+the same way. Its README documents each piece.
+
+### Quick start: the audio-paced path
+
+```bash
+cd examples/python
+
+# Analyzers, each in its own terminal
+just sim-deepfake audio_paced                # or audio_paced_fake_rising: spoofed from 10 s
+just sim-fingerprint
+just sim-replay
+just sim-asr-vad
+
+# Or the client.v1 side: verdicts, notifications and an alert, no PBS needed
+SIM_ALERT_ON=spoofed,partially_spoofed SIM_ALERT_MATCHES=2 SIM_ALERT_OF_LAST=3 \
+  SIM_LABEL_PATTERN=bonafide,spoofed just sim-orchestrator
+uv run orchestrator-client --audio-file ../audio/your_call.wav   # demo token, plaintext on localhost:50053
+```
+
+Docker works the same for each one: `cd simulator/<name> && docker
+compose up --build`, with the env vars above.
+
 ## Python (with `uv`)
 
 [`uv`](https://github.com/astral-sh/uv) is the recommended Python package manager for this repo's consumers — it's a drop-in pip replacement that's ~10–100× faster and handles project venvs automatically.
@@ -62,9 +129,13 @@ just sim-deepfake                         # deepfake simulator, plaintext :50053
 just sim-deepfake fake_detected_rising_curve 50051   # pick scenario + port
 just sim-fingerprint                      # fingerprint simulator, plaintext :50052
 just sim-replay                           # replay simulator, plaintext :50054
-just sim-asr                              # asr simulator, plaintext :50055
+just sim-deepfake audio_paced             # deepfake paced by audio received, like aurigin-deepfake
+just sim-asr                              # asr simulator, plaintext :50055 (a turn every 2 s)
+just sim-asr-vad                          # asr simulator cutting turns on pauses, like aurigin-asr
 just sim-recording                        # recording simulator, plaintext :50056
-just sim-orchestrator                     # client.v1 orchestrator simulator, :50053
+just sim-orchestrator                     # client.v1 orchestrator simulator, :50053 (audio-paced)
+SIM_PACING=wallclock just sim-orchestrator   # historical canned verdicts
+just orchestrator-client --audio-file FILE   # stream a WAV through the orchestrator simulator
 just scenarios                            # list deepfake scenario ids
 just client                               # client → localhost:50051 (TLS)
 just insecure-client --target localhost:50053      # client → plaintext sim-deepfake

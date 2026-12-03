@@ -45,9 +45,15 @@
 #   just sim-deepfake confidence_linear_ramp 50051   # pick scenario + port
 #   just sim-fingerprint               # fingerprint simulator, plaintext :50052
 #   just sim-replay                    # replay simulator, plaintext :50054
-#   just sim-asr                       # asr simulator, plaintext :50055
+#   just sim-deepfake audio_paced      # deepfake paced by audio received, like aurigin-deepfake
+#   just sim-asr                       # asr simulator, plaintext :50055 (a turn every 2 s)
+#   just sim-asr-vad                   # asr simulator cutting turns on pauses, like aurigin-asr
 #   just sim-recording                 # recording simulator, plaintext :50056
-#   just sim-orchestrator              # client.v1 orchestrator simulator, :50053
+#   just sim-orchestrator              # client.v1 orchestrator simulator, :50053 (audio-paced)
+#   SIM_PACING=wallclock just sim-orchestrator   # historical canned verdicts
+#   just orchestrator-client --audio-file FILE   # stream a WAV through the orchestrator simulator
+#   (simulator settings are env vars, e.g. WINDOW_MS=3000 just sim-fingerprint;
+#    see examples/README.md "Simulators" and each simulator's README)
 #   just client                        # client → localhost:50051 (TLS)
 #   just client --target 127.0.0.1:50051       # client → custom target
 #   just client --csv /tmp/out.csv             # client + CSV export
