@@ -1,11 +1,12 @@
 # syntax=docker/dockerfile:1.7
 
 # Minimal image for the AudioVerification simulator. Build context is
-# `examples/simulator/orchestrator/` (this directory).
+# `examples/` (two directories up), like the sibling simulators, so the
+# shared helpers in simulator/_shared can be copied in:
 #
-#   docker build -t aurigin/orchestrator-simulator-service examples/simulator/orchestrator/
+#   docker build -f examples/simulator/orchestrator/Dockerfile -t aurigin/orchestrator-simulator-service examples/
 #
-# docker-compose.yml in this directory wires it up automatically.
+# docker-compose.yml in this directory sets the context automatically.
 
 ARG PYTHON_VERSION=3.12
 ARG UV_VERSION=0.5.11
@@ -19,8 +20,11 @@ ENV UV_LINK_MODE=copy \
     UV_PROJECT_ENVIRONMENT=/opt/venv
 
 WORKDIR /app
-COPY pyproject.toml README.md ./
-COPY src ./src
+# Shared helpers (aurigin-simulator-common): pyproject.toml declares them as
+# a path dependency on ../_shared, i.e. /_shared from /app.
+COPY simulator/_shared /_shared
+COPY simulator/orchestrator/pyproject.toml simulator/orchestrator/README.md ./
+COPY simulator/orchestrator/src ./src
 # --no-editable forces the package to be COPIED into /opt/venv/lib/
 # pythonX.Y/site-packages/ rather than installed as an editable pointer
 # to /app/src (which only exists in the builder stage — the runtime
