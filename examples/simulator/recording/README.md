@@ -96,7 +96,7 @@ the **recorder**, not the proto comments:
 # from examples/python/
 just sim-recording                      # plaintext :50056
 TLS_CA=/dev/null uv run recording-client --target localhost:50056 \
-    --audio ../audio/fixtures/test_call.wav --call-uuid call-demo
+    --audio-file ../audio/fixtures/test_call.wav --call-uuid call-demo
 ```
 
 ```

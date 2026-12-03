@@ -14,12 +14,12 @@
 // `phone_call_burst.ts`.
 //
 // CLI:
-//   tsx phone_call.ts [--audio FILE] [--target localhost:50051]
+//   tsx phone_call.ts [--audio-file FILE] [--target localhost:50051]
 //                     [--chunk-ms 20] [--duration 30]
 //                     [--scenario-id ID]
 //
 // Defaults:
-//   - if --audio is omitted, picks the first .wav in `examples/audio/`
+//   - if --audio-file is omitted, picks the first .wav in `examples/audio/`
 //     (gitignored — drop a fixture in).
 
 import * as fs from "node:fs";
@@ -87,13 +87,13 @@ function resolveAudio(arg: string | null): string {
   }
   const audioDir = path.join(__dirname, "..", "audio");
   if (!fs.existsSync(audioDir)) {
-    throw new Error("No --audio supplied and examples/audio/ does not exist.");
+    throw new Error("No --audio-file supplied and examples/audio/ does not exist.");
   }
   const wavs = fs.readdirSync(audioDir).filter((f) => f.endsWith(".wav")).sort();
   if (wavs.length === 0) {
     throw new Error(
-      "No --audio supplied and no .wav files found in examples/audio/. " +
-        "Drop a 16-bit PCM or 32-bit IEEE-float WAV in examples/audio/ or pass one with --audio.",
+      "No --audio-file supplied and no .wav files found in examples/audio/. " +
+        "Drop a 16-bit PCM or 32-bit IEEE-float WAV in examples/audio/ or pass one with --audio-file.",
     );
   }
   return path.join(audioDir, wavs[0]);
@@ -267,14 +267,14 @@ function parseArgs(argv: string[]): Args {
     const arg = argv[i];
     const next = () => argv[++i];
     switch (arg) {
-      case "--audio": out.audio = next(); break;
+      case "--audio-file": case "--audio": out.audio = next(); break;  // --audio: old name
       case "--duration": out.duration = Number(next()); break;
       case "--max-wall-s": out.maxWallS = Number(next()); break;
       case "--chunk-ms": out.chunkMs = Number(next()); break;
       case "--target": out.target = next(); break;
       case "--scenario-id": out.scenarioId = next(); break;
       case "-h": case "--help":
-        console.log("Usage: tsx phone_call.ts [--audio FILE] [--duration SEC]");
+        console.log("Usage: tsx phone_call.ts [--audio-file FILE] [--duration SEC]");
         console.log("                         [--max-wall-s SEC]");
         console.log("                         [--chunk-ms MS] [--target HOST:PORT]");
         console.log("                         [--scenario-id ID]");

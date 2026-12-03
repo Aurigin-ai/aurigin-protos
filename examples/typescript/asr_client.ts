@@ -1,27 +1,25 @@
 // Minimal Transcription gRPC client using the generated @aurigin/protos package.
 //
-// If `examples/audio/` contains .wav files, opens one session per file
-// and streams its PCM through `Transcription.Transcribe`. Otherwise
+// Opens one session per WAV: `--audio-file PATH` (one), `--audio-dir DIR`
+// (every *.wav), or by default every .wav in `examples/audio/`, and
+// streams its PCM through `Transcription.Transcribe`. With no WAVs it
 // streams 4 s of silence as a connectivity smoke-test (produces 2
 // synthetic TranscriptTurns against the simulator's default 2000 ms
 // turn length).
 //
 // CLI:
-//   npm run asr-client -- [--target HOST:PORT] [--audio-dir DIR]
-//   tsx asr_client.ts [--target HOST:PORT] [--audio-dir DIR]
+//   npm run asr-client -- [--target HOST:PORT] [--audio-file PATH | --audio-dir DIR]
+//   tsx asr_client.ts [--target HOST:PORT] [--audio-file PATH | --audio-dir DIR]
 
-import * as fs from "node:fs";
 import * as path from "node:path";
-import { fileURLToPath } from "node:url";
 import {
   type TranscribeRequest,
   type TranscribeResponse,
   TranscriptionClient,
 } from "@aurigin/protos/aurigin/asr/v1/asr";
 import { AudioCodec } from "@aurigin/protos/aurigin/media/v1/audio_frame";
-import { channelCredentials, readWav, transportLabel, type WavData } from "./common/index.js";
+import { channelCredentials, readWav, resolveWavs, transportLabel, type WavData } from "./common/index.js";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 const DEFAULT_RATE = 16000;
 const CHANNELS = 1;
@@ -119,15 +117,7 @@ function parseFlag(argv: string[], flag: string): string | null {
 async function main() {
   const argv = process.argv.slice(2);
   const target = parseFlag(argv, "--target") ?? "localhost:50051";
-  const audioDir = parseFlag(argv, "--audio-dir") ?? path.join(__dirname, "..", "audio");
-
-  const wavs = fs.existsSync(audioDir)
-    ? fs
-        .readdirSync(audioDir)
-        .filter((f) => f.endsWith(".wav"))
-        .sort()
-        .map((f) => path.join(audioDir, f))
-    : [];
+  const wavs = resolveWavs(parseFlag(argv, "--audio-file"), parseFlag(argv, "--audio-dir"));
 
   console.error(`# transport=${transportLabel()}`);
 

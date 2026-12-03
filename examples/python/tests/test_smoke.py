@@ -179,7 +179,7 @@ def test_phone_call_wav_roundtrip(server, env: dict[str, str], fixture_name: str
         [
             sys.executable,
             str(EXAMPLES_DIR / "phone_call.py"),
-            "--audio", str(fixture),
+            "--audio-file", str(fixture),
             "--duration", "1",
             "--chunk-ms", "100",
             "--target", f"localhost:{port}",
@@ -235,7 +235,7 @@ def test_phone_call_backend_simulation(
         [
             sys.executable,
             str(EXAMPLES_DIR / "phone_call.py"),
-            "--audio", str(fixture),
+            "--audio", str(fixture),  # old name, kept as an alias
             "--duration", str(duration_s),
             "--chunk-ms", "100",
             "--target", f"localhost:{port}",

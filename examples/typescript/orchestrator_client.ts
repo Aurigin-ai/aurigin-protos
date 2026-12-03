@@ -13,6 +13,7 @@
 //     NEAR+FAR+MIXED conference).
 //   * `--audio-file PATH`  → the WAV at PATH (S16LE / F32LE / PCMU / PCMA).
 //                             `--duration` is ignored.
+//   * `--audio-dir DIR`    → every *.wav in DIR, one session each (sorted).
 //   * default              → synthesised silence (`--duration`).
 //
 // Endpoint attribution:
@@ -50,12 +51,13 @@
 //   tsx orchestrator_client.ts --token <jwt> --target host.example:443 \
 //       --near-end-file mic.wav --mixed-file conf_mix.wav --track-id teams-call
 
+import * as path from "node:path";
 import { Metadata, credentials } from "@grpc/grpc-js";
 import { AudioVerificationClient } from "@aurigin/protos/aurigin/client/v1/audio_verification";
 import { SessionType } from "@aurigin/protos/aurigin/common/v1/session";
 import { Endpoint } from "@aurigin/protos/aurigin/common/v1/endpoint";
 import { AudioCodec } from "@aurigin/protos/aurigin/media/v1/audio_frame";
-import { readWav, type WavData } from "./common/index.js";
+import { readWav, resolveWavs, type WavData } from "./common/index.js";
 
 // Same demo token the orchestrator simulator ships with — kept here so
 // `tsx orchestrator_client.ts` (no flags) still works against a
@@ -87,6 +89,7 @@ interface Args {
   duration: number;
   tls: "auto" | "always" | "never";
   audioFile: string | null;
+  audioDir: string | null;
   nearEndFile: string | null;
   farEndFile: string | null;
   mixedFile: string | null;
@@ -103,6 +106,7 @@ function parseArgs(): Args {
     duration: 15,
     tls: "auto",
     audioFile: null,
+    audioDir: null,
     nearEndFile: null,
     farEndFile: null,
     mixedFile: null,
@@ -121,6 +125,7 @@ function parseArgs(): Args {
       args.tls = next; i++;
     }
     else if (flag === "--audio-file" && next) { args.audioFile = next; i++; }
+    else if (flag === "--audio-dir" && next) { args.audioDir = next; i++; }
     else if (flag === "--near-end-file" && next) { args.nearEndFile = next; i++; }
     else if (flag === "--far-end-file" && next) { args.farEndFile = next; i++; }
     else if (flag === "--mixed-file" && next) { args.mixedFile = next; i++; }
@@ -176,8 +181,8 @@ function parseArgs(): Args {
     );
     process.exit(2);
   }
-  if (multiCount >= 2 && args.audioFile) {
-    console.error("multi-file mode conflicts with --audio-file");
+  if (multiCount >= 2 && (args.audioFile || args.audioDir)) {
+    console.error("multi-file mode conflicts with --audio-file/--audio-dir");
     process.exit(2);
   }
   if (multiCount >= 2 && args.endpoint !== null) {
@@ -485,7 +490,37 @@ async function run(args: Args): Promise<void> {
   await done.catch(() => {});
 }
 
-run(parseArgs()).catch((err) => {
+// One session per source. No --audio-file / --audio-dir → one session of
+// silence (`--duration`): unlike the other clients the orchestrator demo
+// doesn't read examples/audio/ by default. With several WAVs the metadata
+// schedule is only sent on the first, like the Python client.
+async function main(): Promise<void> {
+  const args = parseArgs();
+  if (!args.audioFile && !args.audioDir) {
+    await run(args);
+    return;
+  }
+  const wavs = resolveWavs(args.audioFile, args.audioDir);
+  if (wavs.length === 0) {
+    console.log(`# no *.wav found in ${args.audioDir}; falling back to silence`);
+    await run({ ...args, audioFile: null });
+    return;
+  }
+  let first = true;
+  for (const wav of wavs) {
+    try {
+      readWav(wav);  // fail per file, before opening its stream
+    } catch (err) {
+      console.log(`SKIP    | ${path.basename(wav)}: ${(err as Error).message}`);
+      continue;
+    }
+    if (wavs.length > 1) console.log(`\n=== ${path.basename(wav)} ===`);
+    await run({ ...args, audioFile: wav, metadataSchedule: first ? args.metadataSchedule : [] });
+    first = false;
+  }
+}
+
+main().catch((err) => {
   console.error(err);
   process.exit(1);
 });

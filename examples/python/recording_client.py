@@ -37,7 +37,7 @@ from aurigin.media.v1 import audio_frame_pb2 as af_pb
 from aurigin.recording.v1 import recording_pb2 as pb
 from aurigin.recording.v1 import recording_pb2_grpc as pb_grpc
 
-from common import WavData, make_sync_channel, read_wav, transport_label
+from common import WavData, add_audio_args, make_sync_channel, read_wav, resolve_wavs, transport_label
 
 DEFAULT_RATE = 16000
 CHANNELS = 1
@@ -144,20 +144,12 @@ def main(
     target: str = "localhost:50051",
     audio_dir: str | Path | None = None,
     *,
-    audio: str | Path | None = None,
+    audio_file: str | Path | None = None,
     call_uuid: str = "",
     target_codec: str = "",
     target_rate: int = 0,
 ) -> None:
-    if audio:
-        wavs = [Path(audio).resolve()]
-    else:
-        audio_dir = (
-            Path(audio_dir).resolve()
-            if audio_dir
-            else Path(__file__).resolve().parent.parent / "audio"
-        )
-        wavs = sorted(audio_dir.glob("*.wav")) if audio_dir.is_dir() else []
+    wavs = resolve_wavs(audio_file, audio_dir)
 
     config = None
     if target_codec or target_rate:
@@ -209,12 +201,7 @@ def cli() -> None:
         default="localhost:50051",
         help="gRPC server host:port (default: localhost:50051)",
     )
-    parser.add_argument(
-        "--audio-dir",
-        default=None,
-        help="Directory to scan for *.wav (default: examples/audio/)",
-    )
-    parser.add_argument("--audio", default=None, help="Record just this WAV file (overrides --audio-dir)")
+    add_audio_args(parser)
     parser.add_argument(
         "--call-uuid",
         default="",
@@ -236,7 +223,7 @@ def cli() -> None:
     main(
         args.target,
         args.audio_dir,
-        audio=args.audio,
+        audio_file=args.audio_file,
         call_uuid=args.call_uuid,
         target_codec=args.target_codec,
         target_rate=args.target_rate,

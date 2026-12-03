@@ -18,7 +18,14 @@ from aurigin.media.v1 import audio_frame_pb2 as af_pb
 from aurigin.replay_detection.v1 import replay_detection_pb2 as pb
 from aurigin.replay_detection.v1 import replay_detection_pb2_grpc as pb_grpc
 
-from common import WavData, make_sync_channel, read_wav, transport_label
+from common import (
+    WavData,
+    add_audio_args,
+    make_sync_channel,
+    read_wav,
+    resolve_wavs,
+    transport_label,
+)
 
 DEFAULT_RATE = 16000
 CHANNELS = 1
@@ -98,13 +105,9 @@ def _run_session(stub, request_iter, label: str) -> None:
 def main(
     target: str = "localhost:50051",
     audio_dir: str | Path | None = None,
+    audio_file: str | Path | None = None,
 ) -> None:
-    audio_dir = (
-        Path(audio_dir).resolve()
-        if audio_dir
-        else Path(__file__).resolve().parent.parent / "audio"
-    )
-    wavs = sorted(audio_dir.glob("*.wav")) if audio_dir.is_dir() else []
+    wavs = resolve_wavs(audio_file, audio_dir)
 
     print(f"# transport={transport_label()}")
 
@@ -145,13 +148,9 @@ def cli() -> None:
         default="localhost:50051",
         help="gRPC server host:port (default: localhost:50051)",
     )
-    parser.add_argument(
-        "--audio-dir",
-        default=None,
-        help="Directory to scan for *.wav (default: examples/audio/)",
-    )
+    add_audio_args(parser)
     args = parser.parse_args()
-    main(args.target, args.audio_dir)
+    main(args.target, args.audio_dir, args.audio_file)
 
 
 if __name__ == "__main__":

@@ -1,25 +1,23 @@
 // Minimal Fingerprint gRPC client using the generated @aurigin/protos package.
 //
-// If `examples/audio/` contains .wav files, opens one session per file
-// and streams its PCM through `Fingerprint.ExtractFingerprint`. Otherwise
+// Opens one session per WAV: `--audio-file PATH` (one), `--audio-dir DIR`
+// (every *.wav), or by default every .wav in `examples/audio/`, and
+// streams its PCM through `Fingerprint.ExtractFingerprint`. With no WAVs it
 // streams 5 s of silence as a connectivity smoke-test.
 //
 // CLI:
-//   npm run fingerprint-client -- [--target HOST:PORT]
-//   tsx fingerprint_client.ts [--target HOST:PORT]
+//   npm run fingerprint-client -- [--target HOST:PORT] [--audio-file PATH | --audio-dir DIR]
+//   tsx fingerprint_client.ts [--target HOST:PORT] [--audio-file PATH | --audio-dir DIR]
 
-import * as fs from "node:fs";
 import * as path from "node:path";
-import { fileURLToPath } from "node:url";
 import {
   type ExtractFingerprintRequest,
   type ExtractFingerprintResponse,
   FingerprintClient,
 } from "@aurigin/protos/aurigin/fingerprint/v1/fingerprint";
 import { AudioCodec } from "@aurigin/protos/aurigin/media/v1/audio_frame";
-import { channelCredentials, readWav, transportLabel, type WavData } from "./common/index.js";
+import { channelCredentials, readWav, resolveWavs, transportLabel, type WavData } from "./common/index.js";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 const DEFAULT_RATE = 16000;
 const CHANNELS = 1;
@@ -118,14 +116,7 @@ async function main() {
   const argv = process.argv.slice(2);
   const target = parseFlag(argv, "--target") ?? "localhost:50051";
 
-  const audioDir = path.join(__dirname, "..", "audio");
-  const wavs = fs.existsSync(audioDir)
-    ? fs
-        .readdirSync(audioDir)
-        .filter((f) => f.endsWith(".wav"))
-        .sort()
-        .map((f) => path.join(audioDir, f))
-    : [];
+  const wavs = resolveWavs(parseFlag(argv, "--audio-file"), parseFlag(argv, "--audio-dir"));
 
   console.error(`# transport=${transportLabel()}`);
 

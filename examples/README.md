@@ -112,7 +112,7 @@ uv sync                                    # creates .venv/, installs deps
 uv run client                              # batch client → localhost:50051
 uv run phone-call                          # single live call (the integration pattern)
 uv run phone-call-burst -c 5               # N concurrent calls (load test / multi-call architecture)
-uv run scan-file --file long.wav           # offline parallel scan of one long file (throughput mode)
+uv run scan-file --audio-file long.wav           # offline parallel scan of one long file (throughput mode)
 ```
 
 Shared helpers (WAV reader, CSV writer, TLS auto-detect, signal-handler) live under `examples/python/common/` and re-export through `from common import …` — the three CLI scripts above stay focused on what they're demonstrating, not on infra glue.
@@ -140,9 +140,9 @@ just scenarios                            # list deepfake scenario ids
 just client                               # client → localhost:50051 (TLS)
 just insecure-client --target localhost:50053      # client → plaintext sim-deepfake
 just client --target 127.0.0.1:50051      # client → aurigin-router backend-simulator
-just scan-file --file long.wav            # offline batch scan (parallel slices, no pacing)
-just scan-file-extreme --file long.wav    # 90 × 40 s slices — saturates dfs GPU on batched inference
-just scan-file-bench-no-vad --file long.wav   # extreme + per-session VAD off (GPU-only bench floor)
+just scan-file --audio-file long.wav            # offline batch scan (parallel slices, no pacing)
+just scan-file-extreme --audio-file long.wav    # 90 × 40 s slices — saturates dfs GPU on batched inference
+just scan-file-bench-no-vad --audio-file long.wav   # extreme + per-session VAD off (GPU-only bench floor)
 just smoke                                # end-to-end pytest (spawns the simulator as a subprocess)
 ```
 
@@ -182,11 +182,27 @@ To run against real audio (real ML server required, e.g. backend-app's gRPC serv
 
 Files:
 - `simulator/deepfake/` — **canonical scenario-driven simulator**, extracted here so both Python and TypeScript clients drive the same reference implementation. Packaged as `aurigin-deepfake-simulator-service` with a Dockerfile + docker-compose. Loads YAML scenarios from `examples/scenarios/` at startup, picks one per session via the `x-scenario-id` request-metadata header, emits AnalysisResults from the scenario's confidence curve + events, optionally injects gRPC-level faults. Listens on `[::]:50051`. Env vars: `PORT`, `SCENARIOS_DIR`, `SCENARIO_DEFAULT`. See its own README for `uv run deepfake-simulator-service` and `docker compose up --build`.
-- `python/client.py` — streams every `.wav` in `examples/audio/` (one session per file). Falls back to 6 × 500 ms of silence when the dir is empty. Pass `--target HOST:PORT` to point at a non-default server (default `localhost:50051`). Pass `--csv PATH` to additionally write per-chunk results to a CSV — see [CSV export](#csv-export) below.
+- `python/client.py` — streams every `.wav` in `examples/audio/` (one session per file), or the ones picked with `--audio-file` / `--audio-dir` (see [Choosing the audio](#choosing-the-audio---audio-file----audio-dir)). Falls back to 6 × 500 ms of silence when the dir is empty. Pass `--target HOST:PORT` to point at a non-default server (default `localhost:50051`). Pass `--csv PATH` to additionally write per-chunk results to a CSV — see [CSV export](#csv-export) below.
 - `python/phone_call.py` — **minimal worked example** of the FreeSWITCH-fork integration pattern. Single live call: open bidi → real-time-paced sender + concurrent receiver → close. Heavily commented at the send loop because that's exactly the line that becomes `for await frame in fork_socket: ...` in a real `mod_audio_fork` / Twilio Media Stream / SIPREC integration.
 - `python/phone_call_burst.py` — the **recommended multi-call architecture**: one long-lived gRPC channel multiplexing N concurrent bidi streams (vs N separate channels). Same per-call building blocks (imported from `phone_call.py`), plus `--concurrency N` / `--stagger-ms` / per-stream `call-NN` labels / graceful shutdown across all streams / summary aggregation. Use it to find the connection-count knee on a real backend or to capture per-chunk results across many concurrent sessions (`--csv PATH`).
 - `python/scan_file.py` — **offline batch scan** of one long file. Splits the file into N contiguous 5-s-aligned slices and streams them as N concurrent sessions on one warm gRPC channel, no real-time pacing. Explicitly NOT a live-call simulator: the goal is minimum wall time on a long recording, not fidelity to a real phone-call cadence. Includes `--extreme` preset (90 × 40 s slices) sized so every stream fills one server-side `BATCH_SIZE=8` batch, plus per-session `--vad-mode` / `--vad-threshold` overrides (aurigin-protos ≥ 0.4) so you can benchmark the GPU-only inference floor without editing dfs env vars. Reports per-slice timing percentiles (send→open / open→first / first→last / last→final) computed from `time.perf_counter_ns()` timestamps so successive runs are honestly comparable.
 - `python/common/` — shared helpers (`wav_reader`, `result_csv`, `tls`, `shutdown`). The four CLI scripts above import from here so the files themselves stay focused on what they're demonstrating.
+
+### Choosing the audio: `--audio-file` / `--audio-dir`
+
+Every client takes the same flags, in Python and TypeScript:
+
+| Client | `--audio-file PATH` | `--audio-dir DIR` | No flag |
+|---|---|---|---|
+| `client`, `fingerprint-client`, `replay-client`, `asr-client`, `recording-client` (Python only) | one session for PATH | one session per `*.wav` in DIR, sorted | every `*.wav` in `examples/audio/`; synthetic silence if there are none |
+| `orchestrator-client` | one session for PATH | one session per `*.wav` in DIR | silence for `--duration` (no WAV needed) |
+| `phone-call`, `phone-call-burst`, `scan-file` (one call / one file) | the WAV to stream | — | first `*.wav` in `examples/audio/` |
+
+`--audio-file` wins over `--audio-dir`. A path that doesn't exist is an
+error (`--audio-file X: no such file`) rather than a silent fall back to
+silence. The old names `--audio` (phone-call, phone-call-burst) and
+`--file` (scan-file) still work. The shared helper is
+`python/common/audio_input.py` / `typescript/common/audio_input.ts`.
 
 ### Audio fixtures
 
@@ -212,7 +228,7 @@ Requires `ffmpeg` on `$PATH`. The output `.wav` is gitignored along with all oth
 
 ```bash
 # Against backend-app's gRPC server (assumes a real ML server on :50051)
-uv run phone-call --duration 30 --chunk-ms 20 --audio audio/your_call.wav
+uv run phone-call --duration 30 --chunk-ms 20 --audio-file audio/your_call.wav
 
 # Or pick the first .wav in examples/audio/ automatically
 uv run phone-call --duration 30
@@ -320,17 +336,17 @@ tail-window artifact where a 1–2 s partial window gets scored by a
 
 ```bash
 # Conservative default — 8 slices, 100ms frames. Safe on any dfs.
-uv run scan-file --file audio/long.wav
+uv run scan-file --audio-file audio/long.wav
 
 # --extreme preset — 90 slices × 40 s per AudioFrame. Every stream
 # fills exactly one BATCH_SIZE=8 server-side batch. 90 concurrent
 # windows arrive within the batcher's flush interval → GPU saturates
 # on batched inference. Use with ≥60 min files.
-uv run scan-file --file audio/long.wav --extreme
+uv run scan-file --audio-file audio/long.wav --extreme
 
 # Same preset, but tune concurrency past 90 to sweep the curve on
 # beefier GPUs (server MAX_CONCURRENT_STREAMS must be raised too).
-uv run scan-file --file audio/long.wav --extreme --concurrency 128
+uv run scan-file --audio-file audio/long.wav --extreme --concurrency 128
 ```
 
 **Per-session `DetectionConfig` overrides (aurigin-protos ≥ 0.4).**
@@ -343,11 +359,11 @@ useful ones as CLI flags:
 # (no CPU-side silence gating). Useful on speech-heavy audio where
 # VAD's per-window cost outweighs its silence-skip savings, and for
 # benchmark runs that need a stable model-only inference number.
-uv run scan-file --file audio/long.wav --extreme --vad-mode off
+uv run scan-file --audio-file audio/long.wav --extreme --vad-mode off
 
 # Tune the silence-skip percentage per-session (0-100). Unset =
 # server env default (SILENCE_THRESHOLD_PCT, typically 80).
-uv run scan-file --file audio/long.wav --extreme --vad-threshold 90
+uv run scan-file --audio-file audio/long.wav --extreme --vad-threshold 90
 ```
 
 The server logs `vad_source=per-session` and the effective values on
@@ -480,7 +496,7 @@ npm test                               # end-to-end smoke test (spawns the Pytho
 Files:
 - `simulator/deepfake/` — the same canonical simulator both language clients target (see the Python section above for the full description). No TS twin: the previous `typescript/server.ts` and `typescript/sim/` were deleted when the simulator was extracted.
 - `typescript/client.ts` — streams every `.wav` in `examples/audio/` (one session per file) using `DeepfakeDetectionClient.detectDeepfake()`; falls back to 6 × 500 ms of silence when the dir is empty. Pass `--target HOST:PORT` (e.g. `npm run client -- --target localhost:50051`) to point at a non-default server. Pass `--csv PATH` to additionally write per-chunk results to a CSV — see [CSV export](#csv-export) below.
-- `typescript/phone_call.ts` — TS twin of `python/phone_call.py`: single live call, the FreeSWITCH-fork integration pattern. Run with `npm run phone-call -- --audio ../audio/your.wav`.
+- `typescript/phone_call.ts` — TS twin of `python/phone_call.py`: single live call, the FreeSWITCH-fork integration pattern. Run with `npm run phone-call -- --audio-file ../audio/your.wav`.
 - `typescript/phone_call_burst.ts` — TS twin of `python/phone_call_burst.py`: N concurrent calls (recommended multi-call architecture). Run with `npm run phone-call-burst -- -c 5`. Supports `--csv PATH`.
 - `typescript/common/` — shared helpers (`wav_reader`, `result_csv`, `tls`, `shutdown`) mirroring `python/common/`.
 

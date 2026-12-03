@@ -8,6 +8,7 @@
 //   - result_csv  — ResultCSV writer for per-chunk run captures
 //   - tls         — TLS auto-detect for example clients (server-cert + mTLS)
 //   - shutdown    — graceful SIGINT/SIGTERM handler for grpc-js calls
+//   - audio_input — `--audio-file` / `--audio-dir` → resolveWavs()
 //
 // Top-level re-exports so call sites can do:
 //   import { readWav, ResultCSV, channelCredentials } from "./common/index.js";
@@ -26,3 +27,5 @@ export {
 
 export type { Shutdown } from "./shutdown.js";
 export { installSignalShutdown } from "./shutdown.js";
+
+export { DEFAULT_AUDIO_DIR, resolveWavs } from "./audio_input.js";

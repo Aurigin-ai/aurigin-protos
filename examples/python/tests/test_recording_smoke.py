@@ -149,7 +149,7 @@ def test_recording_client_output(target):
     result = subprocess.run(
         [
             sys.executable, str(EXAMPLES_DIR / "recording_client.py"),
-            "--target", target, "--audio", str(FIXTURE), "--call-uuid", "call-demo",
+            "--target", target, "--audio-file", str(FIXTURE), "--call-uuid", "call-demo",
         ],
         env={**_env(), "TLS_CA": "/dev/null"},
         capture_output=True,
@@ -164,7 +164,7 @@ def test_recording_client_output(target):
     assert re.search(r"^         \| sha256=[0-9a-f]{64}$", out, re.M), out
 
     bad = subprocess.run(
-        [sys.executable, str(EXAMPLES_DIR / "recording_client.py"), "--target", target, "--audio", str(REPO_ROOT / "examples" / "audio" / "fixtures" / "test_call_alaw.wav")],
+        [sys.executable, str(EXAMPLES_DIR / "recording_client.py"), "--target", target, "--audio-file", str(REPO_ROOT / "examples" / "audio" / "fixtures" / "test_call_alaw.wav")],
         env={**_env(), "TLS_CA": "/dev/null"},
         capture_output=True,
         text=True,

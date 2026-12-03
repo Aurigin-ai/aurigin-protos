@@ -31,7 +31,7 @@
 #   Everything else — --target, --audio, --duration, --stagger-ms, --csv,
 #   --chunk-ms — is a CLI flag passed through verbatim. The recipes accept
 #   any trailing flags via `*FLAGS`, so you never have to remember a
-#   positional ordering, and `--audio FILE` can't accidentally land in the
+#   positional ordering, and `--audio-file FILE` can't accidentally land in the
 #   wrong slot.
 #
 # Discoverability:
@@ -59,7 +59,7 @@
 #   just client --csv /tmp/out.csv             # client + CSV export
 #   just insecure-client                       # client → plaintext localhost
 #   just phone-call                            # paced WAV streamer → localhost (TLS)
-#   just phone-call --audio FILE --duration 30 # custom audio + duration
+#   just phone-call --audio-file FILE --duration 30 # custom audio + duration
 #   just insecure-phone-call                   # ↑ but plaintext
 #   just scenarios                             # list available scenarios
 #   just call ID                               # phone-call w/ scenario (10s default)
@@ -67,18 +67,18 @@
 #   just phone-call-burst 5 ID                                   # 5 concurrent calls of `ID`
 #   just phone-call-burst 5 ID --stagger-ms 500                  # + 500ms stagger
 #   just insecure-phone-call-burst 5                             # 5 plaintext bursts
-#   just insecure-phone-call-burst 10 --duration 30 --audio FILE # 10 × 30s of FILE
-#   just scan-file --file long.wav                               # offline batch scan (8 slices, TLS)
-#   just scan-file-extreme --file long.wav                       # extreme preset (90 × 40s slices)
-#   just scan-file-bench-no-vad --file long.wav                  # extreme + VAD-off bench floor
-#   just insecure-scan-file --file long.wav                      # scan-file → plaintext dfs
+#   just insecure-phone-call-burst 10 --duration 30 --audio-file FILE # 10 × 30s of FILE
+#   just scan-file --audio-file long.wav                               # offline batch scan (8 slices, TLS)
+#   just scan-file-extreme --audio-file long.wav                       # extreme preset (90 × 40s slices)
+#   just scan-file-bench-no-vad --audio-file long.wav                  # extreme + VAD-off bench floor
+#   just insecure-scan-file --audio-file long.wav                      # scan-file → plaintext dfs
 #   just fingerprint-client                                      # WavLM embedding client → localhost (TLS)
 #   just insecure-fingerprint-client                             # ↑ but plaintext
 #   just mtls-fingerprint-client                                 # ↑ with client cert
 #   just mtls-server                           # server in mTLS mode
 #   just mtls-call ID                          # phone-call in mTLS mode
 #   just mtls-phone-call-burst 5 ID            # 5 concurrent mTLS calls
-#   just mtls-scan-file --file long.wav        # offline scan under mTLS
+#   just mtls-scan-file --audio-file long.wav        # offline scan under mTLS
 #   just tls                                   # regenerate the committed self-signed certs
 #   just smoke                                 # end-to-end pytest
 #
@@ -248,7 +248,7 @@ client *FLAGS:
 # phone_call.py flag as a trailing argument:
 #   just phone-call                                      # defaults
 #   just phone-call --target 127.0.0.1:50051             # custom target
-#   just phone-call --audio ../audio/fixtures/test_call_silence.wav --duration 30
+#   just phone-call --audio-file ../audio/fixtures/test_call_silence.wav --duration 30
 # Run `uv run phone-call --help` for the full flag surface.
 #
 # Phone-call sim → localhost:50051 (TLS); pass any phone_call.py flag.
@@ -260,11 +260,11 @@ phone-call *FLAGS:
 # pacing. Companion to `client` / `phone-call` for maximum-throughput file
 # analysis. Slices are 5-s aligned (kills tail-window artifacts) and share
 # one warm TLS channel. Pass any scan_file.py flag as a trailing argument:
-#   just scan-file --file ../audio/long.wav                    # defaults (8 slices)
-#   just scan-file --file long.wav --concurrency 32            # tune parallelism
-#   just scan-file --file long.wav --extreme                   # 90 slices × 40s (GPU-saturating)
-#   just scan-file --file long.wav --extreme --vad-mode off    # per-session VAD off (bench floor)
-#   just scan-file --file long.wav --extreme --csv /tmp/o.csv  # + CSV export
+#   just scan-file --audio-file ../audio/long.wav                    # defaults (8 slices)
+#   just scan-file --audio-file long.wav --concurrency 32            # tune parallelism
+#   just scan-file --audio-file long.wav --extreme                   # 90 slices × 40s (GPU-saturating)
+#   just scan-file --audio-file long.wav --extreme --vad-mode off    # per-session VAD off (bench floor)
+#   just scan-file --audio-file long.wav --extreme --csv /tmp/o.csv  # + CSV export
 # Run `uv run scan-file --help` for the full flag surface, including
 # `--vad-mode {auto,on,off}` and `--vad-threshold PCT` (both require
 # aurigin-protos ≥ 0.4).
@@ -344,7 +344,7 @@ scenarios:
 # scenarios. Pass any phone_call.py flag as a trailing argument:
 #   just call fake_detected_rising_curve                 # default 10s
 #   just call fake_detected_rising_curve --duration 30   # custom duration
-#   just call fake_detected_rising_curve --audio ../audio/fixtures/test_call_silence.wav
+#   just call fake_detected_rising_curve --audio-file ../audio/fixtures/test_call_silence.wav
 #
 # Phone-call against the local server, requesting a specific scenario.
 [group('scenarios')]
@@ -447,11 +447,11 @@ insecure-call SCENARIO_ID *FLAGS:
 
 # The recommended way to load-test a real backend (which is typically
 # plaintext on internal networks). Only N is positional; everything else is
-# a trailing CLI flag so the recipe never silently consumes `--audio`/etc.:
+# a trailing CLI flag so the recipe never silently consumes `--audio-file`/etc.:
 #   just insecure-phone-call-burst 10                                      # 10 × default duration
 #   just insecure-phone-call-burst 10 --duration 30                        # 10 × 30s
 #   just insecure-phone-call-burst 10 --duration 30 --stagger-ms 500       # + stagger
-#   just insecure-phone-call-burst 10 --audio ../audio/fixtures/test_call_silence.wav
+#   just insecure-phone-call-burst 10 --audio-file ../audio/fixtures/test_call_silence.wav
 #   just insecure-phone-call-burst 10 --target dfs.internal:50051 --csv /tmp/out.csv
 #
 # N concurrent plaintext calls; pass any phone_call_burst.py flag.

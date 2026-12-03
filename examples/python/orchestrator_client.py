@@ -65,7 +65,7 @@ from aurigin.client.v1 import audio_verification_pb2_grpc as pb_grpc
 from aurigin.common.v1 import endpoint_pb2 as ep_pb
 from aurigin.common.v1 import session_pb2 as session_pb
 from aurigin.media.v1 import audio_frame_pb2 as af_pb
-from common import WavData, read_wav
+from common import WavData, read_wav, resolve_wavs
 
 # Same demo tokens the orchestrator simulator ships with — kept here so
 # `python orchestrator_client.py` (no flags) still works against a
@@ -446,11 +446,10 @@ async def run(
 
         # Single-source modes.
         sources: list[tuple[str, WavData | None]] = []
-        if audio_file:
-            path = Path(audio_file)
-            sources.append((path.name, read_wav(path)))
-        elif audio_dir:
-            wavs = sorted(Path(audio_dir).glob("*.wav"))
+        # Unlike the other clients, no flag means silence (--duration),
+        # not examples/audio/: the orchestrator demo needs no WAVs.
+        if audio_file or audio_dir:
+            wavs = resolve_wavs(audio_file, audio_dir)
             if not wavs:
                 print(f"# no *.wav found in {audio_dir}; falling back to silence")
                 sources.append((f"silence-{duration_s}s", None))
