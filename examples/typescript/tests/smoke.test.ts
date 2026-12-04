@@ -422,7 +422,7 @@ test("asr_client streams silence and roundtrips two TranscriptTurns", async () =
     );
     assert.equal(code, 0, `asr_client failed: stderr=${stderr}`);
     assert.match(stdout, /Session: /, `missing session line in:\n${stdout}`);
-    assert.match(stdout, /sim-/, `missing simulator session id prefix in:\n${stdout}`);
+    assert.match(stdout, /asr-[0-9a-f]{32}/, `missing session id prefix in:\n${stdout}`);
     // 4 s @ 2 s per turn → exactly 2 Turn lines. t1_ms is padded to
     // width 6 so trailing spaces may appear before the literal `ms`.
     const turnLines = stdout.match(/Turn\s+\d+\s+\|\s+\d+-\d+\s*ms\s+\|/g) ?? [];

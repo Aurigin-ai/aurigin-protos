@@ -231,7 +231,7 @@ def test_session_id_and_model_like_aurigin_deepfake(target):
     responses = _raw(target, [_CREATE, _frame(_tone(5000))])
     create = responses[0].create_session_response
     assert create.session_id.startswith("pre-") and len(create.session_id) == 36
-    assert (create.model_name, create.model_version) == ("aurigin/fake_or_real", "sim")
+    assert (create.model_name, create.model_version) == ("aurigin/fake_or_real", "sim-audio_paced")
     final = responses[-1].final_result
     # One scored window: 40 ms simulated inference over 5 s of audio.
     assert (final.wall_ms, final.rtf) == (40, pytest.approx(40 / 5000))

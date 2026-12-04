@@ -38,6 +38,7 @@ from aurigin_simulator_common import (
     CodecUnimplementedError,
     TailStrategy,
     Window,
+    model_revision,
 )
 from aurigin_simulator_common import silence_pct as measure_silence_pct
 
@@ -627,8 +628,9 @@ async def _run_audio_paced(
     gate = "off" if pacing.silence_threshold_pct is None else f">{pacing.silence_threshold_pct:g}%"
     _log(
         state.session_id,
-        f"start | scenario={scenario.id} | pacing=audio | window={pacing.interval_ms}ms "
-        f"| min_tail={pacing.min_analysis_ms}ms | tail={pacing.tail_strategy.value} | silence_gate={gate}"
+        f"start | scenario={scenario.id} | pacing=audio | analysis_interval_s={pacing.interval_ms / 1000:g} "
+        f"| min_analysis_duration_s={pacing.min_analysis_ms / 1000:g} | tail={pacing.tail_strategy.value} "
+        f"| silence_gate={gate}"
         + (f" | overrides={','.join(pacing.overrides)}" if pacing.overrides else "")
         + (f" | seed={scenario.random_seed}" if scenario.random_seed is not None else ""),
     )
@@ -716,8 +718,8 @@ async def _run_audio_paced(
         )
         _log(
             state.session_id,
-            f"end   | total={windower.total_ms}ms | analyses={state.analysis_count} "
-            f"| tail_dropped={windower.dropped_ms}ms | score={overall_score:.3f} | label={overall_label}",
+            f"end   | total_audio_ms={windower.total_ms} | results={state.analysis_count} "
+            f"| tail_dropped_ms={windower.dropped_ms} | label={overall_label} | score={overall_score:.3f}",
         )
         yield pb.DetectDeepfakeResponse(final_result=_final_result(state, windower.total_ms, overall_score, overall_label, model_version))
     finally:
@@ -756,6 +758,9 @@ async def run_session(
     model_version: str = "",
 ):
     """Async generator yielding DetectDeepfakeResponse for one bidi RPC."""
+    # Like aurigin-deepfake's MODEL_REVISION, but saying it's a simulator
+    # and which scenario: "sim-audio_paced" unless MODEL_REVISION is set.
+    model_version = model_revision(model_version, scenario.id)
     loop = asyncio.get_running_loop()
     rng = random.Random(scenario.random_seed) if scenario.random_seed is not None else random.Random()
 
@@ -800,7 +805,7 @@ async def run_session(
 
     _log(
         state.session_id,
-        f"start | scenario={scenario.id} | duration_target={scenario.stream.duration_ms}ms"
+        f"start | scenario={scenario.id} | pacing=scheduled | duration_target_ms={scenario.stream.duration_ms}"
         + (f" | seed={scenario.random_seed}" if scenario.random_seed is not None else ""),
     )  # verb width 5 chars — kept in sync with 'end  ' and 'fault' below
 
@@ -875,8 +880,8 @@ async def run_session(
         )
         _log(
             state.session_id,
-            f"end   | total={total_audio_ms}ms | analyses={state.analysis_count} "
-            f"| score={overall_score:.3f} | label={overall_label}",
+            f"end   | total_audio_ms={total_audio_ms} | results={state.analysis_count} "
+            f"| label={overall_label} | score={overall_score:.3f}",
         )  # 'end  ' padded to verb width 5 — matches 'start' and 'fault'
         yield pb.DetectDeepfakeResponse(
             final_result=pb.FinalResult(

@@ -36,7 +36,7 @@ Env vars — names of the real aurigin-asr where it has the setting
     CUT_SEARCH_MS         vad mode: window for the max-length cut, ms     (default 1500)
     VAD_THRESHOLD         vad mode: speech-probability threshold, 0-1     (default 0.5)
     MODEL_NAME            echoed on CreateSessionResponse                 (default "parakeet-tdt-0.6b-v3")
-    MODEL_REVISION        echoed as model_version                         (default "sim")
+    MODEL_REVISION        echoed as model_version                         (default "sim-<SIM_TURN_MODE>")
     SIM_TURN_MODE         fixed | vad                                     (default fixed)
     SIM_TURN_MS           fixed mode: audio per TranscriptTurn, ms        (default 2000)
     SIM_SPEECH_FLOOR_DBFS vad mode: level that scores exactly 0.5         (default -40)
@@ -45,15 +45,16 @@ Env vars — names of the real aurigin-asr where it has the setting
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import signal
 import sys
+import uuid
 from dataclasses import dataclass, replace
 from pathlib import Path
 
 import grpc
 from aurigin.asr.v1 import asr_pb2 as pb
 from aurigin.asr.v1 import asr_pb2_grpc as pb_grpc
+from aurigin.media.v1 import audio_frame_pb2 as af_pb
 from aurigin_simulator_common import (
     TurnSegmenter,
     bytes_per_sample,
@@ -63,6 +64,10 @@ from aurigin_simulator_common import (
     env_str,
     grpc_port,
     grpc_server_credentials,
+    log_incoming,
+    log_session,
+    log_startup,
+    model_revision,
     server_tls,
 )
 
@@ -194,21 +199,26 @@ class TranscriptionImpl(pb_grpc.TranscriptionServicer):
             kind = req.WhichOneof("request")
 
             if kind == "create_session_request":
-                session_id = "sim-" + hashlib.sha256(peer.encode("utf-8", errors="replace")).hexdigest()[:8]
+                # Same shape as aurigin-asr: "asr-" + full UUID hex.
+                session_id = f"asr-{uuid.uuid4().hex}"
                 overrides: list[str] = []
                 if self._turn_mode == "vad":
                     rules, overrides = self._rules.with_session_overrides(req.create_session_request)
-                print(f"[incoming] peer={peer} | asr sim", file=sys.stderr, flush=True)
+                log_incoming(peer, sim_turn_mode=self._turn_mode)
                 if self._turn_mode == "vad":
-                    print(
-                        f"[{session_id}] start | turn_mode=vad | pause={rules.pause_ms}ms "
-                        f"| max_turn={rules.max_turn_ms}ms | min_speech={rules.min_speech_ms}ms "
-                        f"| pre_roll={rules.pre_roll_ms}ms | vad_threshold={rules.vad_threshold:g}"
-                        + (f" | overrides={','.join(overrides)}" if overrides else ""),
-                        file=sys.stderr, flush=True,
+                    log_session(
+                        session_id,
+                        "start",
+                        sim_turn_mode="vad",
+                        pause_ms=rules.pause_ms,
+                        max_turn_ms=rules.max_turn_ms,
+                        min_speech_ms=rules.min_speech_ms,
+                        pre_roll_ms=rules.pre_roll_ms,
+                        vad_threshold=rules.vad_threshold,
+                        overrides=",".join(overrides),
                     )
                 else:
-                    print(f"[{session_id}] start | turn_mode=fixed | turn={self._turn_ms}ms", file=sys.stderr, flush=True)
+                    log_session(session_id, "start", sim_turn_mode="fixed", sim_turn_ms=self._turn_ms)
                 yield pb.TranscribeResponse(
                     create_session_response=pb.CreateSessionResponse(
                         session_id=session_id,
@@ -239,6 +249,13 @@ class TranscriptionImpl(pb_grpc.TranscriptionServicer):
                 return
             if audio_format is None:
                 audio_format = (af.codec, af.sample_rate_hz, af.channels)
+                log_session(
+                    session_id or "asr-anon",
+                    "audio",
+                    codec=af_pb.AudioCodec.Name(af.codec) if af.codec in af_pb.AudioCodec.values() else af.codec,
+                    rate=af.sample_rate_hz,
+                    channels=af.channels,
+                )
             received_bytes += len(af.payload)
 
             if self._turn_mode == "vad":
@@ -287,10 +304,7 @@ class TranscriptionImpl(pb_grpc.TranscriptionServicer):
                 silence_pct_mean=0.0,
             ),
         )
-        print(
-            f"[{session_id or 'sim-anon'}] end | total={total_audio_ms}ms | turns={turn_count}",
-            file=sys.stderr, flush=True,
-        )
+        log_session(session_id or "asr-anon", "end", total_audio_ms=total_audio_ms, turns=turn_count)
 
 
 async def _serve_async(
@@ -322,17 +336,19 @@ async def _serve_async(
     else:
         server.add_insecure_port(f"[::]:{port}")
     await server.start()
-    mode = (
-        f"turn_mode=vad | pause={rules.pause_ms}ms | max_turn={rules.max_turn_ms}ms | "
-        f"min_speech={rules.min_speech_ms}ms | pre_roll={rules.pre_roll_ms}ms | vad_threshold={rules.vad_threshold:g}"
+    settings = (
+        {
+            "sim_turn_mode": "vad",
+            "pause_ms": rules.pause_ms,
+            "max_turn_ms": rules.max_turn_ms,
+            "min_speech_ms": rules.min_speech_ms,
+            "pre_roll_ms": rules.pre_roll_ms,
+            "vad_threshold": rules.vad_threshold,
+        }
         if turn_mode == "vad"
-        else f"turn_mode=fixed | turn_ms={turn_ms}"
+        else {"sim_turn_mode": "fixed", "sim_turn_ms": turn_ms}
     )
-    print(
-        f"ASR simulator listening on :{port} | {mode} | "
-        f"model={model_name}@{model_version} | tls_mode={tls.mode} ({tls.label})",
-        file=sys.stderr, flush=True,
-    )
+    log_startup("ASR", port, tls=f"{tls.mode} ({tls.label})", model=f"{model_name}@{model_version}", **settings)
 
     loop = asyncio.get_running_loop()
     shutdown_event = asyncio.Event()
@@ -354,10 +370,11 @@ def serve(port: int | None = None) -> None:
     port = grpc_port(50051) if port is None else port
     turn_ms = env_int("SIM_TURN_MS", 2000)
     model_name = env_str("MODEL_NAME", "parakeet-tdt-0.6b-v3")
-    model_version = env_str("MODEL_REVISION", "sim")
     turn_mode = env_str("SIM_TURN_MODE", "fixed").lower()
     if turn_mode not in ("fixed", "vad"):
         raise SystemExit(f"SIM_TURN_MODE must be 'fixed' or 'vad' (got {turn_mode!r})")
+    # MODEL_REVISION, else sim-fixed / sim-vad.
+    model_version = model_revision(env_str("MODEL_REVISION"), turn_mode)
     # Turn rules: same names and defaults as aurigin-asr.
     rules = TurnRules(
         pause_ms=env_int("PAUSE_MS", 800),

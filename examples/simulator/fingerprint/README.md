@@ -59,7 +59,7 @@ just sim-fingerprint
 | `MIN_ANALYSIS_DURATION_S` | `1.0` | Shortest end-of-stream tail that gets its own (shorter) embedding, in seconds. |
 | `TAIL_STRATEGY` | `drop` | What happens to a tail shorter than `MIN_ANALYSIS_DURATION_S`: `drop` (default, like the real service), `extend` (folded into the last window), `recompute` (last window slides back to end-of-stream). |
 | `MODEL_HUB_REPO` | `aurigin/wavlm-fingerprint` | `CreateSessionResponse.model_name` (aurigin-fingerprint's setting). |
-| `MODEL_HUB_REVISION` | `sim` | `CreateSessionResponse.model_version` and `FinalResult.model_version`. |
+| `MODEL_HUB_REVISION` | `sim-deterministic` | `CreateSessionResponse.model_version` and `FinalResult.model_version`. |
 | `SIM_EMBEDDING_DIM` | `768` | Dimensionality of the returned unit vectors. Matches `microsoft/wavlm-base-plus`. |
 | `TLS_MODE` | unset | `none` \| `tls` \| `mtls`, as in the real services. Unset: TLS when the example certs exist, else plaintext. |
 | `TLS_CERT` / `TLS_KEY` | `<repo>/examples/certs/server.{crt,key}` | Server keypair for `tls` / `mtls`; missing files stop the simulator at start-up. |

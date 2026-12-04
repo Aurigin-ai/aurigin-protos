@@ -18,7 +18,7 @@ time, no notifications).
 |---|---|---|
 | `CreateSessionRequest` | `create_session_response`, `session_id = call-<32 hex>` | orchestrator |
 | Each leg's first audio | `notification` INFO `recording started`, attributes `event_type=recording_started`, `consumer=recorder`, `recording_id=rec-…`, `planned_blob_uri=file://recordings/<ts>_<call>_<rec>.wav` (no leg attributes) | orchestrator relaying recorder-service, which runs per leg |
-| Each leg's first audio | `notification` INFO `deepfake-backend session opened (aurigin/fake_or_real sim)`, attributes `event_type=consumer_session_opened`, `consumer`, `consumer_session_id=pre-…`, `model_name`, `model_version`, `started_at` (`2026-…T…:….123456+00:00`), `endpoint`, `track_id`, `call_uuid` | orchestrator relaying the deepfake consumer's session open |
+| Each leg's first audio | `notification` INFO `deepfake-backend session opened (aurigin/fake_or_real sim-bonafide)`, attributes `event_type=consumer_session_opened`, `consumer`, `consumer_session_id=pre-…`, `model_name`, `model_version`, `started_at` (`2026-…T…:….123456+00:00`), `endpoint`, `track_id`, `call_uuid` | orchestrator relaying the deepfake consumer's session open |
 | Every `SIM_ANALYSIS_INTERVAL_S` (5 s) of audio on a leg | `verdict`: offset / duration in **audio time**, `silence_pct`, `endpoint` / `track_id` of the leg. Windows over 80 % silence → `silence` (confidence = silence share); others take the next label of `SIM_LABEL_PATTERN`. Scores: bonafide 0.05, spoofed 0.92, partially_spoofed 0.7; `confidence = \|score − 0.5\| × 2`. | aurigin-deepfake via the orchestrator |
 | Alert rule met (`SIM_ALERT_ON_RESULT` set) | `notification` ACTION_FIRED right after that verdict, message = `SIM_ALERT_MESSAGE` or `<label> detected by <consumer>`, attributes `rule_name`, `result`, `consumer`, `prediction_id`, `score`, `audio_offset_ms`, `endpoint`, `track_id`, `call_uuid` | orchestrator `alert` action rule |
 | Half-close | per leg: the tail window (if ≥ 1 s), `deepfake-backend session closed (<label>)` with `overall_label`, `overall_score`, `analysis_count`, `wall_ms`, `rtf`, then `recording complete (<ms> ms)` with `recording_id`, `blob_uri`, `duration_ms`, `bytes`, `sha256`, `codec`, `sample_rate_hz`; then `final_result` | orchestrator |
@@ -219,7 +219,7 @@ empty string to disable that flavour.
 | `SIM_MIN_ANALYSIS_DURATION_S` | `1.0` | Shortest end-of-stream tail that still gets a verdict (aurigin-deepfake's `MIN_ANALYSIS_DURATION_S`). |
 | `SIM_VAD_ENABLED` | `true` | Silence gate of the simulated deepfake backend (its `VAD_ENABLED`). Off: no `silence` verdicts, `silence_pct` 0. |
 | `SIM_SILENCE_THRESHOLD_PCT` | `80` | Windows with more silence than this are `silence` verdicts (its `SILENCE_THRESHOLD_PCT`). |
-| `SIM_MODEL_NAME` / `SIM_MODEL_REVISION` | `aurigin/fake_or_real` / `sim` | Model reported in `session opened` (the backend's `MODEL_NAME` / `MODEL_REVISION`). |
+| `SIM_MODEL_NAME` / `SIM_MODEL_REVISION` | `aurigin/fake_or_real` / `sim-<label pattern>` | Model reported in `session opened` (the backend's `MODEL_NAME` / `MODEL_REVISION`). |
 | `SIM_CONSUMER` | `deepfake-backend` | `consumer_name` on verdicts and notifications (the consumer's `name` in consumers.yaml). |
 | `SIM_LABEL_PATTERN` | `bonafide` | Comma-separated labels cycled per non-silent window per leg: `bonafide`, `spoofed`, `partially_spoofed`, `unknown`, `error`. |
 | `SIM_RECORDER_ENABLED` | `true` | The `recorder` consumer: `recording_started` / `recording_complete` notifications and its `per_consumer` entry. |
@@ -259,7 +259,7 @@ their attributes:
 SESSION | id=call-…
 NOTICE  | type=INFO message='recording started'
         | consumer=recorder event_type=recording_started planned_blob_uri=file://recordings/… recording_id=rec-…
-NOTICE  | type=INFO message='deepfake-backend session opened (aurigin/fake_or_real sim)'
+NOTICE  | type=INFO message='deepfake-backend session opened (aurigin/fake_or_real sim-bonafide)'
         | call_uuid=call-… consumer=deepfake-backend consumer_session_id=pre-… event_type=consumer_session_opened …
 VERDICT | consumer=deepfake-backend offset=0ms label=bonafide score=0.050 confidence=0.900 silence=41%
 VERDICT | consumer=deepfake-backend offset=5000ms label=spoofed score=0.920 confidence=0.840 silence=4%

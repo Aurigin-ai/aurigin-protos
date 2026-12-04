@@ -194,7 +194,7 @@ def test_session_shape_like_the_real_orchestrator(sim):
     notices = {r.notification.attributes["event_type"]: r.notification for r in responses if r.HasField("notification")}
     assert all(n.type == INFO for n in notices.values())
     opened = notices["consumer_session_opened"]
-    assert opened.message == "deepfake-backend session opened (aurigin/fake_or_real sim)"
+    assert opened.message == "deepfake-backend session opened (aurigin/fake_or_real sim-bonafide)"
     # The orchestrator's datetime.isoformat(): microseconds and +00:00.
     assert re.match(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}\+00:00$", opened.attributes["started_at"])
     assert opened.attributes["consumer_session_id"].startswith("pre-")
@@ -324,5 +324,5 @@ def test_orchestrator_client_prints_notices(sim):
     out = result.stdout
     assert "NOTICE  | type=INFO message='recording started'" in out, out
     assert re.search(r"^        \| consumer=recorder event_type=recording_started planned_blob_uri=file://\S+ recording_id=rec-", out, re.M), out
-    assert "message='deepfake-backend session opened (aurigin/fake_or_real sim)'" in out
+    assert "message='deepfake-backend session opened (aurigin/fake_or_real sim-bonafide)'" in out
     assert "label=silence" in out

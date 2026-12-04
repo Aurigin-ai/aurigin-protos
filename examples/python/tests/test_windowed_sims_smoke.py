@@ -217,7 +217,7 @@ def test_replay_session_and_final_fields(replay):
         )
     create = responses[0].create_session_response
     assert re.fullmatch(r"rep-[0-9a-f]{32}", create.session_id)
-    assert (create.model_name, create.model_version) == ("aurigin/replay_detector", "sim")
+    assert (create.model_name, create.model_version) == ("aurigin/replay_detector", "sim-random")
     final = responses[-1].final_result
     assert final.wall_ms == 50 and final.rtf == pytest.approx(50 / 6000)
     assert final.overall_label_raw in ("genuine", "replay")

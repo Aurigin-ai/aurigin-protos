@@ -16,6 +16,8 @@ the real services live in one place:
   cooldown, mirroring the orchestrator's ``alert`` action rule.
 - :mod:`.server_env` — GRPC_PORT / TLS_MODE / TLS_* and typed env readers,
   named like the real (aurigin-core) services.
+- :mod:`.simlog` — the one log format every simulator prints, and the
+  `sim-<mode>` model revision.
 
 Standard library only.
 """
@@ -42,6 +44,7 @@ from .server_env import (
     server_tls,
 )
 from .silence import silence_pct
+from .simlog import log_incoming, log_session, log_startup, model_revision
 from .turns import Turn, TurnSegmenter
 from .windower import AudioWindower, TailStrategy, Window
 
@@ -66,6 +69,10 @@ __all__ = [
     "env_str",
     "grpc_port",
     "grpc_server_credentials",
+    "log_incoming",
+    "log_session",
+    "log_startup",
+    "model_revision",
     "server_tls",
     "silence_pct",
     "to_pcm16_mono",

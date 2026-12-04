@@ -39,7 +39,7 @@ Env vars — names of the real aurigin-fingerprint where it has the setting,
     MIN_ANALYSIS_DURATION_S  shortest tail analysed on its own, seconds (default 1.0)
     TAIL_STRATEGY            drop | extend | recompute                  (default drop)
     MODEL_HUB_REPO           echoed as CreateSessionResponse.model_name (default "aurigin/wavlm-fingerprint")
-    MODEL_HUB_REVISION       echoed as model_version                    (default "sim")
+    MODEL_HUB_REVISION       echoed as model_version                    (default "sim-deterministic")
     SIM_EMBEDDING_DIM        dimensionality of the returned unit vectors (default 768)
 """
 
@@ -56,6 +56,7 @@ from pathlib import Path
 import grpc
 from aurigin.fingerprint.v1 import fingerprint_pb2 as pb
 from aurigin.fingerprint.v1 import fingerprint_pb2_grpc as pb_grpc
+from aurigin.media.v1 import audio_frame_pb2 as af_pb
 from aurigin_simulator_common import (
     AudioWindower,
     CodecUnimplementedError,
@@ -65,6 +66,10 @@ from aurigin_simulator_common import (
     env_str,
     grpc_port,
     grpc_server_credentials,
+    log_incoming,
+    log_session,
+    log_startup,
+    model_revision,
     server_tls,
 )
 
@@ -183,11 +188,14 @@ class FingerprintImpl(pb_grpc.FingerprintServicer):
                 # sees which session was accepted. Matches the deepfake sim's
                 # [incoming] line for cross-sim grep parity.
                 min_ms, tail, overrides = self._session_settings(req.create_session_request)
-                print(f"[incoming] peer={peer} | fingerprint sim", file=sys.stderr, flush=True)
-                print(
-                    f"[{session_id}] start | window={self._window_ms}ms | min_tail={min_ms}ms | tail={tail.value}"
-                    + (f" | overrides={','.join(overrides)}" if overrides else ""),
-                    file=sys.stderr, flush=True,
+                log_incoming(peer, mode="deterministic")
+                log_session(
+                    session_id,
+                    "start",
+                    model_window_seconds=self._window_ms / 1000,
+                    min_analysis_duration_s=min_ms / 1000,
+                    tail=tail.value,
+                    overrides=",".join(overrides),
                 )
                 yield pb.ExtractFingerprintResponse(
                     create_session_response=pb.CreateSessionResponse(
@@ -205,6 +213,13 @@ class FingerprintImpl(pb_grpc.FingerprintServicer):
 
             af = req.audio_frame
             if windower is None:
+                log_session(
+                    session_id or "fp-anon",
+                    "audio",
+                    codec=af_pb.AudioCodec.Name(af.codec) if af.codec in af_pb.AudioCodec.values() else af.codec,
+                    rate=af.sample_rate_hz,
+                    channels=af.channels,
+                )
                 windower = AudioWindower(
                     self._window_ms, min_analysis_ms=min_ms, tail_strategy=tail, resample_to=16000
                 )
@@ -240,10 +255,12 @@ class FingerprintImpl(pb_grpc.FingerprintServicer):
                 model_version=self._model_version,
             ),
         )
-        print(
-            f"[{session_id or 'fp-anon'}] end | total={total_audio_ms}ms | embeddings={embedding_count} "
-            f"| tail_dropped={dropped_ms}ms",
-            file=sys.stderr, flush=True,
+        log_session(
+            session_id or "fp-anon",
+            "end",
+            total_audio_ms=total_audio_ms,
+            embeddings=embedding_count,
+            tail_dropped_ms=dropped_ms,
         )
 
 
@@ -277,12 +294,15 @@ async def _serve_async(
     else:
         server.add_insecure_port(f"[::]:{port}")
     await server.start()
-    print(
-        f"Fingerprint simulator listening on :{port} | "
-        f"model_window_seconds={window_ms / 1000:g} | min_analysis_duration_s={min_analysis_ms / 1000:g} | tail={tail_strategy.value} | "
-        f"embedding_dim={embedding_dim} | "
-        f"model={model_name}@{model_version} | tls_mode={tls.mode} ({tls.label})",
-        file=sys.stderr, flush=True,
+    log_startup(
+        "Fingerprint",
+        port,
+        tls=f"{tls.mode} ({tls.label})",
+        model=f"{model_name}@{model_version}",
+        model_window_seconds=window_ms / 1000,
+        min_analysis_duration_s=min_analysis_ms / 1000,
+        tail=tail_strategy.value,
+        sim_embedding_dim=embedding_dim,
     )
 
     # Same signal-handling shape as the deepfake simulator — see its
@@ -311,7 +331,8 @@ def serve(port: int | None = None) -> None:
     min_analysis_ms = int(round(env_float("MIN_ANALYSIS_DURATION_S", 1.0) * 1000))
     tail_strategy = TailStrategy.parse(env_str("TAIL_STRATEGY", "drop"))
     model_name = env_str("MODEL_HUB_REPO", "aurigin/wavlm-fingerprint")
-    model_version = env_str("MODEL_HUB_REVISION", "sim")
+    # MODEL_HUB_REVISION, else sim-deterministic (embeddings from sha256 of the audio).
+    model_version = model_revision(env_str("MODEL_HUB_REVISION"), "deterministic")
     embedding_dim = env_int("SIM_EMBEDDING_DIM", 768)
     # Same event-loop pattern as the deepfake simulator — see its server.py
     # for why we don't use asyncio.run().

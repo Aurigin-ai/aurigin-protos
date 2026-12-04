@@ -14,7 +14,7 @@ Env vars — names of the real aurigin-deepfake where it has the setting,
     TLS_MODE              none | tls | mtls; unset = TLS if the example certs exist
     TLS_CERT / TLS_KEY / TLS_CLIENT_CA   PEM paths (default examples/certs/)
     MODEL_NAME            echoed on CreateSessionResponse           (default "aurigin/fake_or_real")
-    MODEL_REVISION        echoed as model_version                   (default "sim")
+    MODEL_REVISION        echoed as model_version                   (default "sim-<scenario id>")
     SIM_SCENARIOS_DIR     directory of *.yaml scenarios             (default <repo>/examples/scenarios)
     SIM_SCENARIO_DEFAULT  id of the fallback scenario               (default "default")
     SIM_LOG_ANALYSES      log one line per AnalysisResult           (default off)
@@ -33,6 +33,8 @@ from aurigin_simulator_common import (
     env_str,
     grpc_port,
     grpc_server_credentials,
+    log_incoming,
+    log_startup,
     server_tls,
 )
 
@@ -90,12 +92,11 @@ class DeepfakeDetectionImpl(pb_grpc.DeepfakeDetectionServicer):
         # written.
         peer = context.peer() if context else "?"
         if requested is None:
-            note = f"requested=none → default={scenario.id}"
+            log_incoming(peer, scenario=scenario.id, requested="none (default)")
         elif requested == scenario.id:
-            note = f"scenario={scenario.id}"
+            log_incoming(peer, scenario=scenario.id)
         else:
-            note = f"requested={requested!r} unknown → fallback={scenario.id}"
-        print(f"[incoming] peer={peer} | {note}", file=sys.stderr, flush=True)
+            log_incoming(peer, scenario=scenario.id, requested=f"{requested!r} unknown (default)")
         async for response in run_session(
             scenario,
             request_iterator,
@@ -140,12 +141,15 @@ async def _serve_async(
     # Match runner.py's _log: write to stderr + explicit flush so process
     # supervisors (uv, hatch entry-point shim, just) don't swallow startup
     # output before the loop returns to handle requests.
-    print(
-        f"DeepfakeDetection simulator listening on :{port} | "
-        f"{len(scenarios)} scenarios loaded from {scenarios_dir} | "
-        f"default='{default_id}' | model={model_name}@{model_version} | "
-        f"tls_mode={tls.mode} ({tls.label})",
-        file=sys.stderr, flush=True,
+    log_startup(
+        "DeepfakeDetection",
+        port,
+        tls=f"{tls.mode} ({tls.label})",
+        # Revision per session: MODEL_REVISION, else sim-<scenario id>.
+        model=f"{model_name}@{model_version or 'sim-<scenario>'}",
+        sim_scenario_default=default_id,
+        scenarios=len(scenarios),
+        sim_scenarios_dir=scenarios_dir,
     )
 
     # Install SIGINT/SIGTERM handlers that flip a shutdown event. This lets
@@ -179,7 +183,7 @@ def serve(port: int | None = None) -> None:
     default_id = env_str("SIM_SCENARIO_DEFAULT", "default")
     # Real aurigin-deepfake names; the revision is reported as model_version.
     model_name = env_str("MODEL_NAME", "aurigin/fake_or_real")
-    model_version = env_str("MODEL_REVISION", "sim")
+    model_version = env_str("MODEL_REVISION")  # empty → sim-<scenario id>, per session
     # We deliberately do NOT use asyncio.run() here. Its Runner installs its
     # own SIGINT handler at the Python signal.signal() level, which races our
     # loop.add_signal_handler in _serve_async — the result is a CancelledError

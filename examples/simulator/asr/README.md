@@ -107,7 +107,7 @@ non-speech noise as speech.
 | `VAD_THRESHOLD` | `0.5` | `vad` mode: speech-probability threshold, 0–1. |
 | `SIM_SPEECH_FLOOR_DBFS` | `-40` | `vad` mode: frame level scoring exactly 0.5 (speech at the default threshold). |
 | `MODEL_NAME` | `parakeet-tdt-0.6b-v3` | `CreateSessionResponse.model_name` (aurigin-asr's setting). |
-| `MODEL_REVISION` | `sim` | `CreateSessionResponse.model_version` and `FinalResult.model_version`. |
+| `MODEL_REVISION` | `sim-<SIM_TURN_MODE>` (`sim-fixed` / `sim-vad`) | `CreateSessionResponse.model_version` and `FinalResult.model_version`. |
 | `TLS_MODE` | unset | `none` \| `tls` \| `mtls`, as in the real services. Unset: TLS when the example certs exist, else plaintext. |
 | `TLS_CERT` / `TLS_KEY` | `<repo>/examples/certs/server.{crt,key}` | Server keypair for `tls` / `mtls`; missing files stop the simulator at start-up. |
 | `TLS_CLIENT_CA` | `<repo>/examples/certs/client.crt` | CA that client certificates must chain to (`mtls`). |

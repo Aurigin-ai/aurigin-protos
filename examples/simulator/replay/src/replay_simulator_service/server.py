@@ -39,7 +39,7 @@ Env vars — names of the real aurigin-replay where it has the setting,
     SILENCE_THRESHOLD_PCT   silence gate threshold, 0-100              (default 80)
     DECISION_THRESHOLD      score >= this → REPLAY, else GENUINE       (default 0.5)
     MODEL_NAME              echoed on CreateSessionResponse            (default "aurigin/replay_detector")
-    MODEL_REVISION          echoed as model_version                    (default "sim")
+    MODEL_REVISION          echoed as model_version                    (default "sim-<score pattern>")
     SIM_SCORE_PATTERN       random | preset | comma-separated scores, cycled (default random)
     SIM_SILENCE_FLOOR_DBFS  RMS level below which a 20 ms frame is silent (default -50)
 """
@@ -54,6 +54,7 @@ import uuid
 from pathlib import Path
 
 import grpc
+from aurigin.media.v1 import audio_frame_pb2 as af_pb
 from aurigin.replay_detection.v1 import replay_detection_pb2 as pb
 from aurigin.replay_detection.v1 import replay_detection_pb2_grpc as pb_grpc
 from aurigin_simulator_common import (
@@ -65,6 +66,10 @@ from aurigin_simulator_common import (
     env_str,
     grpc_port,
     grpc_server_credentials,
+    log_incoming,
+    log_session,
+    log_startup,
+    model_revision,
     server_tls,
 )
 from aurigin_simulator_common import silence_pct as measure_silence_pct
@@ -289,13 +294,16 @@ class ReplayDetectionImpl(pb_grpc.ReplayDetectionServicer):
                 window_ms, min_ms, tail, silence_gate, decision, overrides = self._session_settings(
                     req.create_session_request
                 )
-                print(f"[incoming] peer={peer} | replay sim", file=sys.stderr, flush=True)
-                gate = "off" if silence_gate is None else f">{silence_gate:g}%"
-                print(
-                    f"[{session_id}] start | window={window_ms}ms | min_tail={min_ms}ms | tail={tail.value} "
-                    f"| silence_gate={gate} | decision_threshold={decision:g}"
-                    + (f" | overrides={','.join(overrides)}" if overrides else ""),
-                    file=sys.stderr, flush=True,
+                log_incoming(peer, sim_score_pattern=self._model_version.removeprefix("sim-"))
+                log_session(
+                    session_id,
+                    "start",
+                    analysis_interval_s=window_ms / 1000,
+                    min_analysis_duration_s=min_ms / 1000,
+                    tail=tail.value,
+                    silence_gate="off" if silence_gate is None else f">{silence_gate:g}%",
+                    decision_threshold=decision,
+                    overrides=",".join(overrides),
                 )
                 yield pb.DetectReplayResponse(
                     create_session_response=pb.CreateSessionResponse(
@@ -318,6 +326,13 @@ class ReplayDetectionImpl(pb_grpc.ReplayDetectionServicer):
                 return
             af = req.audio_frame
             if windower is None:
+                log_session(
+                    session_id,
+                    "audio",
+                    codec=af_pb.AudioCodec.Name(af.codec) if af.codec in af_pb.AudioCodec.values() else af.codec,
+                    rate=af.sample_rate_hz,
+                    channels=af.channels,
+                )
                 windower = AudioWindower(window_ms, min_analysis_ms=min_ms, tail_strategy=tail, resample_to=16000)
             try:
                 # Every full window of audio received → one AnalysisResult. A
@@ -359,11 +374,14 @@ class ReplayDetectionImpl(pb_grpc.ReplayDetectionServicer):
                 model_version=self._model_version,
             ),
         )
-        print(
-            f"[{session_id or 'rep-anon'}] end | total={total_audio_ms}ms | "
-            f"analyses={analysis_count} | tail_dropped={dropped_ms}ms | overall_score={overall_score:.3f} | "
-            f"label={aggregate_label_raw or 'unspecified'}",
-            file=sys.stderr, flush=True,
+        log_session(
+            session_id or "rep-anon",
+            "end",
+            total_audio_ms=total_audio_ms,
+            results=analysis_count,
+            tail_dropped_ms=dropped_ms,
+            label=aggregate_label_raw or "unspecified",
+            score=f"{overall_score:.3f}",
         )
 
 
@@ -404,13 +422,17 @@ async def _serve_async(
     else:
         server.add_insecure_port(f"[::]:{port}")
     await server.start()
-    print(
-        f"Replay simulator listening on :{port} | "
-        f"analysis_interval_s={window_ms / 1000:g} | min_analysis_duration_s={min_analysis_ms / 1000:g} | tail={tail_strategy.value} | "
-        f"silence_gate={'off' if silence_threshold_pct is None else f'>{silence_threshold_pct:g}%'} | "
-        f"decision_threshold={decision_threshold} | score_pattern={score_pattern_label} | "
-        f"model={model_name}@{model_version} | tls_mode={tls.mode} ({tls.label})",
-        file=sys.stderr, flush=True,
+    log_startup(
+        "Replay",
+        port,
+        tls=f"{tls.mode} ({tls.label})",
+        model=f"{model_name}@{model_version}",
+        analysis_interval_s=window_ms / 1000,
+        min_analysis_duration_s=min_analysis_ms / 1000,
+        tail=tail_strategy.value,
+        silence_gate="off" if silence_threshold_pct is None else f">{silence_threshold_pct:g}%",
+        decision_threshold=decision_threshold,
+        sim_score_pattern=score_pattern_label,
     )
 
     loop = asyncio.get_running_loop()
@@ -440,7 +462,6 @@ def serve(port: int | None = None) -> None:
     silence_threshold_pct = env_float("SILENCE_THRESHOLD_PCT", 80.0) if vad_enabled else None
     decision_threshold = env_float("DECISION_THRESHOLD", 0.5)
     model_name = env_str("MODEL_NAME", "aurigin/replay_detector")
-    model_version = env_str("MODEL_REVISION", "sim")
     silence_floor_dbfs = env_float("SIM_SILENCE_FLOOR_DBFS", -50.0)
     raw_pattern = env_str("SIM_SCORE_PATTERN")
     score_pattern = parse_score_pattern(raw_pattern)
@@ -449,6 +470,9 @@ def serve(port: int | None = None) -> None:
     score_pattern_label = (
         "random" if score_pattern is None else f"{preset} ({values})" if preset in SCORE_PRESETS else values
     )
+    # MODEL_REVISION, else sim-<pattern>: sim-random, sim-partial, sim-custom.
+    mode = "random" if score_pattern is None else preset if preset in SCORE_PRESETS else "custom"
+    model_version = model_revision(env_str("MODEL_REVISION"), mode)
     loop = asyncio.new_event_loop()
     try:
         loop.run_until_complete(

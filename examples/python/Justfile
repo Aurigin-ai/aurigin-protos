@@ -182,11 +182,14 @@ clean:
 server:
     @echo "server extracted to examples/simulator/deepfake/. Run:"
     @echo "  just sim-deepfake            # plaintext :50053, scenario 'default'"
-    @echo "  cd ../simulator/deepfake && uv run deepfake-simulator-service   # TLS :50051 (example certs)"
+    @echo "  cd ../simulator/deepfake && uv run --no-sync deepfake-simulator-service   # TLS :50051 (example certs)"
     @exit 1
 
 # ─── simulators ──────────────────────────────────────────────────────────────
 # Start a simulator from its own package under ../simulator/<name>/.
+# `uv run --no-sync` skips re-installing the simulator package on every
+# start (the shared helpers are an editable install, so code changes are
+# picked up anyway). A simulator without a .venv yet is synced once first.
 # Plaintext: `TLS_MODE=none`, like the real services' default (with
 # TLS_MODE unset a simulator serves TLS when the committed self-signed
 # certs in ../certs/ exist). Plaintext is what a locally running
@@ -209,32 +212,32 @@ server:
 # Deepfake simulator (scenario-driven), plaintext; SCENARIO = default scenario id.
 [group('simulators')]
 sim-deepfake SCENARIO="default" PORT="50053":
-    cd ../simulator/deepfake && GRPC_PORT={{PORT}} TLS_MODE=none SIM_SCENARIO_DEFAULT={{SCENARIO}} uv run deepfake-simulator-service
+    cd ../simulator/deepfake && { [ -d .venv ] || uv sync -q; } && GRPC_PORT={{PORT}} TLS_MODE=none SIM_SCENARIO_DEFAULT={{SCENARIO}} uv run --no-sync deepfake-simulator-service
 
 # Fingerprint simulator (deterministic embeddings), plaintext.
 [group('simulators')]
 sim-fingerprint PORT="50052":
-    cd ../simulator/fingerprint && GRPC_PORT={{PORT}} TLS_MODE=none uv run fingerprint-simulator-service
+    cd ../simulator/fingerprint && { [ -d .venv ] || uv sync -q; } && GRPC_PORT={{PORT}} TLS_MODE=none uv run --no-sync fingerprint-simulator-service
 
 # Replay simulator (random scores; SIM_SCORE_PATTERN for fixed ones), plaintext.
 [group('simulators')]
 sim-replay PORT="50054":
-    cd ../simulator/replay && GRPC_PORT={{PORT}} TLS_MODE=none uv run replay-simulator-service
+    cd ../simulator/replay && { [ -d .venv ] || uv sync -q; } && GRPC_PORT={{PORT}} TLS_MODE=none uv run --no-sync replay-simulator-service
 
 # ASR simulator (synthetic transcript turns), plaintext.
 [group('simulators')]
 sim-asr PORT="50055":
-    cd ../simulator/asr && GRPC_PORT={{PORT}} TLS_MODE=none uv run asr-simulator-service
+    cd ../simulator/asr && { [ -d .venv ] || uv sync -q; } && GRPC_PORT={{PORT}} TLS_MODE=none uv run --no-sync asr-simulator-service
 
 # ASR simulator cutting turns on pauses like aurigin-asr (SIM_TURN_MODE=vad), plaintext.
 [group('simulators')]
 sim-asr-vad PORT="50055":
-    cd ../simulator/asr && GRPC_PORT={{PORT}} TLS_MODE=none SIM_TURN_MODE=vad uv run asr-simulator-service
+    cd ../simulator/asr && { [ -d .venv ] || uv sync -q; } && GRPC_PORT={{PORT}} TLS_MODE=none SIM_TURN_MODE=vad uv run --no-sync asr-simulator-service
 
 # Recording simulator, plaintext.
 [group('simulators')]
 sim-recording PORT="50056":
-    cd ../simulator/recording && GRPC_PORT={{PORT}} TLS_MODE=none uv run recording-simulator-service
+    cd ../simulator/recording && { [ -d .venv ] || uv sync -q; } && GRPC_PORT={{PORT}} TLS_MODE=none uv run --no-sync recording-simulator-service
 
 # Orchestrator simulator (aurigin.client.v1.AudioVerification, SDK surface; plaintext,
 # the orchestrator's own default — TLS sits in Traefik in front of it).
@@ -244,7 +247,7 @@ sim-recording PORT="50056":
 [doc("Orchestrator simulator (client.v1, SDK surface), plaintext :50053.")]
 [group('simulators')]
 sim-orchestrator PORT="50053":
-    cd ../simulator/orchestrator && GRPC_PORT={{PORT}} uv run orchestrator-simulator-service
+    cd ../simulator/orchestrator && { [ -d .venv ] || uv sync -q; } && GRPC_PORT={{PORT}} uv run --no-sync orchestrator-simulator-service
 
 # Pass any client.py flag as a trailing argument:
 #   just client                                          # default target
@@ -418,12 +421,12 @@ phone-call-burst N SCENARIO_ID *FLAGS:
 
 # Simulator now lives in `examples/simulator/deepfake/` — start it with
 # TLS_MODE=mtls there instead (TLS + client-cert auth, committed certs, :50051):
-#   cd ../simulator/deepfake && TLS_MODE=mtls uv run deepfake-simulator-service
+#   cd ../simulator/deepfake && TLS_MODE=mtls uv run --no-sync deepfake-simulator-service
 [doc("Moved: prints how to start the deepfake simulator with TLS_MODE=mtls.")]
 [group('mtls')]
 mtls-server:
     @echo "server extracted to examples/simulator/deepfake/. Run (mTLS on :50051):"
-    @echo "  cd ../simulator/deepfake && TLS_MODE=mtls uv run deepfake-simulator-service"
+    @echo "  cd ../simulator/deepfake && TLS_MODE=mtls uv run --no-sync deepfake-simulator-service"
     @exit 1
 
 # Same as `just call`, but presents the example client cert.

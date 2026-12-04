@@ -62,7 +62,7 @@ Each simulator reads the env var names of the service it stands in for —
 `MODEL_REVISION`, the asr turn rules, the recorder's `OUTPUT_DIR` /
 `TARGET_CODEC` / `TARGET_RATE` — in the real units (seconds where the
 service uses seconds), so a service's `.env` can start its simulator.
-Settings that only exist in a simulator start with `SIM_`
+Every simulator logs the same lines (`listening on`, `[incoming]`, `start`, `audio`, `end`), with settings under these names and units. Settings that only exist in a simulator start with `SIM_`
 (`SIM_SCENARIO_DEFAULT`, `SIM_SCORE_PATTERN`, `SIM_TURN_MODE`, `SIM_PACING`,
 `SIM_ALERT_*`, …). One difference: with `TLS_MODE` unset an analyser
 simulator serves TLS when the example certs exist (the real default is
@@ -70,7 +70,7 @@ simulator serves TLS when the example certs exist (the real default is
 
 ### Messages: like the real services
 
-Session ids (`pre-…`, `fp-…`, `rep-…`, `call-…`), status codes (OPUS
+Session ids (`pre-…`, `fp-…`, `rep-…`, `asr-…`, `call-…`), `model_version` (`sim-<mode>` — e.g. `sim-audio_paced`, `sim-partial`, `sim-vad` — unless `MODEL_REVISION` is set, so a result always shows it came from a simulator and in which mode), status codes (OPUS
 `UNIMPLEMENTED`; unspecified codec `INVALID_ARGUMENT`; audio before
 `CreateSessionRequest` `FAILED_PRECONDITION`), `FinalResult` fields
 (`wall_ms`, `rtf`, `silence_pct_mean`) and the orchestrator's merged
@@ -202,7 +202,7 @@ Expected client output (`just sim-deepfake audio_paced_fake_rising`, then `TLS_M
 
 === test_call_bonafide.wav ===
 Session: pre-4f1ca8c3031b4522923f68ae93fb98f6
-Model:   aurigin/fake_or_real@sim
+Model:   aurigin/fake_or_real@sim-audio_paced_fake_rising
 Analysis | offset=0ms | duration=5000ms | score=0.100 | label=bonafide | confidence=0.80 | silence=41%
 Analysis | offset=5000ms | duration=5000ms | score=0.100 | label=bonafide | confidence=0.80 | silence=4%
 Analysis | offset=10000ms | duration=5000ms | score=0.920 | label=spoofed | confidence=0.84 | silence=7%
@@ -278,7 +278,7 @@ Sample output:
 📞 Calling localhost:50053 | source=test_call_10s_tail.wav (10.00s @ 16000Hz/1ch S16LE) | duration=10.0s | frame=100ms | scenario=audio_paced_fake_rising | transport=plaintext (TLS_MODE=none)
 ──────────────────────────────────────────────────────────────────────
 📞 Session: pre-0d6c8e5f1a2b4c3d9e8f7a6b5c4d3e2f
-🧠 Model: aurigin/fake_or_real@sim
+🧠 Model: aurigin/fake_or_real@sim-audio_paced_fake_rising
    Analysis @   0.00s | score=0.100 | label=bonafide           | confidence=0.80 | silence= 10%
    Analysis @   5.00s | score=0.100 | label=bonafide           | confidence=0.80 | silence= 20%
 ──────────────────────────────────────────────────────────────────────

@@ -134,7 +134,7 @@ orchestrator boots.
 | `SIM_SCENARIOS_DIR` | `<repo>/examples/scenarios` (dev), `/scenarios` (Docker) | Directory of `*.yaml` scenarios. Each file must validate against `scenario.schema.json`. |
 | `SIM_SCENARIO_DEFAULT` | `default` | Fallback scenario when the client either omits `x-scenario-id` or names an unknown id. Must exist in `SIM_SCENARIOS_DIR`. |
 | `MODEL_NAME` | `aurigin/fake_or_real` | `CreateSessionResponse.model_name` (aurigin-deepfake's setting). |
-| `MODEL_REVISION` | `sim` | `CreateSessionResponse.model_version` and `FinalResult.model_version`. |
+| `MODEL_REVISION` | `sim-<scenario id>` (e.g. `sim-audio_paced`, per session) | `CreateSessionResponse.model_version` and `FinalResult.model_version`. |
 | `SIM_LOG_ANALYSES` | off | `1` logs one line per result. |
 | `TLS_MODE` | unset | `none` \| `tls` \| `mtls`, as in the real services. Unset: TLS when the example certs exist, else plaintext. |
 | `TLS_CERT` / `TLS_KEY` | `<repo>/examples/certs/server.{crt,key}` | Server keypair for `tls` / `mtls`; missing files stop the simulator at start-up. |

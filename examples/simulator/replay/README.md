@@ -86,7 +86,7 @@ just sim-replay
 | `SILENCE_THRESHOLD_PCT` | `80` | Windows with more measured silence than this are reported as `label_raw: "silence"`. |
 | `DECISION_THRESHOLD` | `0.5` | `score >= this` → `REPLAY_LABEL_REPLAY`, below → `REPLAY_LABEL_GENUINE`. |
 | `MODEL_NAME` | `aurigin/replay_detector` | `CreateSessionResponse.model_name` (aurigin-replay's setting). |
-| `MODEL_REVISION` | `sim` | `CreateSessionResponse.model_version` and `FinalResult.model_version`. |
+| `MODEL_REVISION` | `sim-<score pattern>` (`sim-random`, `sim-partial`, … `sim-custom`) | `CreateSessionResponse.model_version` and `FinalResult.model_version`. |
 | `SIM_SILENCE_FLOOR_DBFS` | `-50` | RMS level below which a 20 ms frame counts as silent (the simulator measures energy; the real service runs Silero VAD). |
 | `SIM_SCORE_PATTERN` | `random` | `random`, a preset (`genuine`, `replay`, `partial`, `borderline`, `flapping`) or comma-separated scores in `[0, 1]`, cycled per window. See [Score patterns](#score-patterns). |
 | `TLS_MODE` | unset | `none` \| `tls` \| `mtls`, as in the real services. Unset: TLS when the example certs exist, else plaintext. |

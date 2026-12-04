@@ -68,6 +68,7 @@ from aurigin_simulator_common import (
     env_str,
     grpc_port,
     grpc_server_credentials,
+    model_revision,
     server_tls,
     silence_pct,
 )
@@ -175,7 +176,7 @@ class AudioSimConfig:
     label_pattern: tuple[str, ...] = ("bonafide",)
     silence_threshold_pct: float | None = 80.0
     model_name: str = "aurigin/fake_or_real"
-    model_version: str = "sim"
+    model_version: str = "sim-bonafide"
     recorder: bool = True
     recorder_output_dir: str = "recordings"
     alert: AlertRule | None = None
@@ -215,7 +216,8 @@ class AudioSimConfig:
             label_pattern=pattern,
             silence_threshold_pct=env_float("SIM_SILENCE_THRESHOLD_PCT", 80.0) if vad else None,
             model_name=env_str("SIM_MODEL_NAME", "aurigin/fake_or_real"),
-            model_version=env_str("SIM_MODEL_REVISION", "sim"),
+            # SIM_MODEL_REVISION, else sim-<label pattern> (sim-bonafide, sim-bonafide+spoofed).
+            model_version=model_revision(env_str("SIM_MODEL_REVISION"), "+".join(pattern)),
             recorder=env_bool("SIM_RECORDER_ENABLED", True),
             recorder_output_dir=env_str("SIM_RECORDER_OUTPUT_DIR", "recordings"),
             alert=alert,

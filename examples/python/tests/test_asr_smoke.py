@@ -129,7 +129,7 @@ def test_client_silence_roundtrip(server, env: dict[str, str], tmp_path):
     assert "Session:" in result.stdout, f"missing session line in:\n{result.stdout}"
     # Simulator issues per-session ids like 'sim-<8 hex>' — matches the
     # sibling sims' convention so grep patterns work across all four.
-    assert "sim-" in result.stdout, f"missing simulator session id prefix in:\n{result.stdout}"
+    assert re.search(r"asr-[0-9a-f]{32}", result.stdout), f"missing session id prefix in:\n{result.stdout}"
     # Exactly 2 Turn lines expected (4 s audio @ 2 s per turn). Match
     # the client's print format: "Turn   0 |      0-2000  ms | ..." —
     # t1_ms is left-padded to width 6, so there can be trailing spaces

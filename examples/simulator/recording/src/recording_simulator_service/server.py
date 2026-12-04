@@ -56,6 +56,9 @@ from aurigin_simulator_common import (
     env_str,
     grpc_port,
     grpc_server_credentials,
+    log_incoming,
+    log_session,
+    log_startup,
     server_tls,
 )
 
@@ -133,11 +136,8 @@ class RecordingImpl(pb_grpc.RecordingServicer):
             if kind == "create_session_request":
                 config = req.create_session_request.config
                 planned_blob_uri = _planned_uri(self._output_dir, call_uuid, recording_id)
-                print(f"[incoming] peer={peer} | recording sim", file=sys.stderr, flush=True)
-                print(
-                    f"{log} session opened | call_uuid={call_uuid or '(none)'} | planned_blob_uri={planned_blob_uri}",
-                    file=sys.stderr, flush=True,
-                )
+                log_incoming(peer, call_uuid=call_uuid or "(none)")
+                log_session(recording_id, "start", call_uuid=call_uuid or "(none)", planned_blob_uri=planned_blob_uri)
                 yield pb.RecordResponse(
                     create_session_response=pb.CreateSessionResponse(
                         recording_id=recording_id,
@@ -180,10 +180,13 @@ class RecordingImpl(pb_grpc.RecordingServicer):
                 if not planned_blob_uri:  # client skipped CreateSessionRequest
                     planned_blob_uri = _planned_uri(self._output_dir, call_uuid, recording_id)
                 last_shape = shape
-                print(
-                    f"{log} recording started | target={_WAV_WRITABLE[codec]}/{rate}Hz/{af.channels}ch "
-                    f"| first_frame={_codec_name(af.codec)}/{af.sample_rate_hz}Hz/{af.channels}ch",
-                    file=sys.stderr, flush=True,
+                log_session(
+                    recording_id,
+                    "audio",
+                    codec=_codec_name(af.codec),
+                    rate=af.sample_rate_hz,
+                    channels=af.channels,
+                    target=f"{_WAV_WRITABLE[codec]}/{rate}Hz/{af.channels}ch",
                 )
 
             if shape != last_shape:
@@ -215,12 +218,15 @@ class RecordingImpl(pb_grpc.RecordingServicer):
             hasher.update(payload)
 
         codec, rate = (target[0], target[1]) if target else (0, 0)
-        print(
-            f"{log} recording finished | close_reason=ok | frames={fast_path_frames + transcoded_frames} "
-            f"(fast_path={fast_path_frames}, transcoded={transcoded_frames}) | codec_changes={codec_changes} "
-            f"| bytes_received={bytes_received} | bytes_written={bytes_written} "
-            f"| audio_ms_received={int(audio_ms_received)}",
-            file=sys.stderr, flush=True,
+        log_session(
+            recording_id,
+            "end",
+            total_audio_ms=int(audio_ms_received),
+            frames=fast_path_frames + transcoded_frames,
+            transcoded=transcoded_frames,
+            codec_changes=codec_changes,
+            bytes_received=bytes_received,
+            bytes_written=bytes_written,
         )
         yield pb.RecordResponse(
             complete=pb.RecordingComplete(
@@ -248,11 +254,13 @@ async def _serve_async(port: int, output_dir: str, target_codec: str, target_rat
     else:
         server.add_insecure_port(f"[::]:{port}")
     await server.start()
-    print(
-        f"Recording simulator listening on :{port} | "
-        f"output_dir={output_dir} | target_codec={target_codec or 'first-frame'} | "
-        f"target_rate={target_rate or 'first-frame'} | tls_mode={tls.mode} ({tls.label})",
-        file=sys.stderr, flush=True,
+    log_startup(
+        "Recording",
+        port,
+        tls=f"{tls.mode} ({tls.label})",
+        output_dir=output_dir,
+        target_codec=target_codec or "first-frame",
+        target_rate=target_rate or "first-frame",
     )
 
     loop = asyncio.get_running_loop()
