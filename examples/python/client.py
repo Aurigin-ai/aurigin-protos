@@ -18,7 +18,7 @@ from aurigin.deepfake_detection.v1 import deepfake_detection_pb2_grpc as pb_grpc
 from aurigin.media.v1 import audio_frame_pb2 as af_pb
 
 from common import (
-    ChunkRow, ResultCSV, WavData, make_sync_channel, read_wav, transport_label,
+    ChunkRow, ResultCSV, WavData, add_audio_args, make_sync_channel, read_wav, resolve_wavs, transport_label,
 )
 
 DEFAULT_RATE = 16000
@@ -105,12 +105,18 @@ def _run_session(stub, request_iter, label: str, csv_out: ResultCSV | None = Non
                 confidence=r.confidence,
                 label=r.label,
             ))
-            print(f"Analysis | offset={r.audio_offset_ms}ms | score={r.score:.3f} | label={r.label} | confidence={r.confidence:.2f}")
+            print(
+                f"Analysis | offset={r.audio_offset_ms}ms | duration={r.duration_ms}ms | score={r.score:.3f} "
+                f"| label={r.label} | confidence={r.confidence:.2f} | silence={r.silence_pct:.0f}%"
+            )
         elif kind == "final_result":
             f = response.final_result
             audio_duration_ms = f.total_audio_ms
             global_result = f.overall_label
-            print(f"FINAL    | total={f.total_audio_ms}ms | score={f.overall_score:.3f} | label={f.overall_label} | analyses={f.analysis_count}")
+            print(
+                f"FINAL    | total={f.total_audio_ms}ms | score={f.overall_score:.3f} | label={f.overall_label} "
+                f"| analyses={f.analysis_count} | silence_mean={f.silence_pct_mean:.0f}% | wall={f.wall_ms}ms | rtf={f.rtf:.3f}"
+            )
 
     processing_time_ms = (time.perf_counter() - t_start) * 1000.0
     if csv_out is not None:
@@ -124,9 +130,9 @@ def main(
     target: str = "localhost:50051",
     audio_dir: str | Path | None = None,
     csv_path: str | Path | None = None,
+    audio_file: str | Path | None = None,
 ) -> None:
-    audio_dir = Path(audio_dir).resolve() if audio_dir else Path(__file__).resolve().parent.parent / "audio"
-    wavs = sorted(audio_dir.glob("*.wav")) if audio_dir.is_dir() else []
+    wavs = resolve_wavs(audio_file, audio_dir)
 
     print(f"# transport={transport_label()}")
 
@@ -176,15 +182,15 @@ def cli() -> None:
     `uv run client` (per pyproject.toml [project.scripts]) lands here, NOT
     in `main()` — without this wrapper the entry-point shim would call
     `main()` with no args and silently ignore every flag on the command
-    line (including `--csv`, `--target`, `--audio-dir`). `python client.py`
+    line (including `--csv`, `--target`, `--audio-file`, `--audio-dir`). `python client.py`
     also lands here via __main__ below.
     """
     parser = argparse.ArgumentParser(description=__doc__.split("\n", maxsplit=1)[0])
     parser.add_argument("--target", default="localhost:50051", help="gRPC server host:port (default: localhost:50051)")
-    parser.add_argument("--audio-dir", default=None, help="Directory to scan for *.wav (default: examples/audio/)")
+    add_audio_args(parser)
     parser.add_argument("--csv", default=None, help="Write per-chunk results to this path (overwrites)")
     args = parser.parse_args()
-    main(args.target, args.audio_dir, args.csv)
+    main(args.target, args.audio_dir, args.csv, args.audio_file)
 
 
 if __name__ == "__main__":

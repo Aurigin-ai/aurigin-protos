@@ -1,0 +1,50 @@
+# Audio-paced, alternating: bonafide and spoofed windows take turns, so a
+# 2-of-3 alert rule fires on the third window that has two spoofed among
+# the last three, and the session ends `partially_spoofed` (both sides of
+# 0.5 seen, like aurigin-deepfake's aggregate):
+#
+#   audio 0–5 s    → bonafide  score 0.10  confidence 0.80
+#   audio 5–10 s   → spoofed   score 0.92  confidence 0.84
+#   audio 10–15 s  → bonafide  score 0.10  confidence 0.80
+#   audio 15–20 s  → spoofed   score 0.92  confidence 0.84   ← 2 of the last 3
+#   …              (alternates up to 60 s of audio, then stays spoofed)
+#   FinalResult    → partially_spoofed
+#
+# Use non-silent audio: windows over 80 % silence are `silence` results.
+#
+# Select it: SCENARIO_DEFAULT=audio_paced_partial
+# (e.g. `just sim-deepfake audio_paced_partial`).
+version: 1
+
+scenario:
+  id: audio_paced_partial
+  description: Real-service behaviour, audio-paced; windows alternate bonafide (0.10) / spoofed (0.92) — 2-of-3 alert rules, overall partially_spoofed.
+
+stream:
+  duration_ms: 60000
+
+backend_simulation:
+  pacing: audio
+  analysis_interval_ms: 5000
+  min_analysis_duration_ms: 1000
+  tail_strategy: drop
+  silence_threshold_pct: 80
+
+confidence_curve:
+  type: step
+  label_threshold: 0.5
+  label_below: bonafide
+  label_above: spoofed
+  points:
+    - { at_ms: 0,     fake_probability: 0.10 }
+    - { at_ms: 5000,  fake_probability: 0.92 }
+    - { at_ms: 10000, fake_probability: 0.10 }
+    - { at_ms: 15000, fake_probability: 0.92 }
+    - { at_ms: 20000, fake_probability: 0.10 }
+    - { at_ms: 25000, fake_probability: 0.92 }
+    - { at_ms: 30000, fake_probability: 0.10 }
+    - { at_ms: 35000, fake_probability: 0.92 }
+    - { at_ms: 40000, fake_probability: 0.10 }
+    - { at_ms: 45000, fake_probability: 0.92 }
+    - { at_ms: 50000, fake_probability: 0.10 }
+    - { at_ms: 55000, fake_probability: 0.92 }

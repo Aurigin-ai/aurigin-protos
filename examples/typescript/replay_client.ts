@@ -1,26 +1,24 @@
 // Minimal Replay-Detection gRPC client using the generated @aurigin/protos package.
 //
-// If `examples/audio/` contains .wav files, opens one session per file
-// and streams its PCM through `ReplayDetection.DetectReplay`. Otherwise
+// Opens one session per WAV: `--audio-file PATH` (one), `--audio-dir DIR`
+// (every *.wav), or by default every .wav in `examples/audio/`, and
+// streams its PCM through `ReplayDetection.DetectReplay`. With no WAVs it
 // streams 3 s of silence as a connectivity smoke-test (still emits one
 // AnalysisResult against a 3000 ms window — the halo-3 training length).
 //
 // CLI:
-//   npm run replay-client -- [--target HOST:PORT]
-//   tsx replay_client.ts [--target HOST:PORT]
+//   npm run replay-client -- [--target HOST:PORT] [--audio-file PATH | --audio-dir DIR]
+//   tsx replay_client.ts [--target HOST:PORT] [--audio-file PATH | --audio-dir DIR]
 
-import * as fs from "node:fs";
 import * as path from "node:path";
-import { fileURLToPath } from "node:url";
 import { AudioCodec } from "@aurigin/protos/aurigin/media/v1/audio_frame";
 import {
   type DetectReplayRequest,
   type DetectReplayResponse,
   ReplayDetectionClient,
 } from "@aurigin/protos/aurigin/replay_detection/v1/replay_detection";
-import { channelCredentials, readWav, transportLabel, type WavData } from "./common/index.js";
+import { channelCredentials, readWav, resolveWavs, transportLabel, type WavData } from "./common/index.js";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 const DEFAULT_RATE = 16000;
 const CHANNELS = 1;
@@ -90,13 +88,14 @@ function runSession(
         console.log(
           `Analysis | offset=${r.audioOffsetMs}ms | duration=${r.durationMs}ms | ` +
             `score=${r.score.toFixed(3)} | label=${r.labelRaw || r.label} | ` +
-            `confidence=${r.confidence.toFixed(2)}`,
+            `confidence=${r.confidence.toFixed(2)} | silence=${r.silencePct.toFixed(0)}%`,
         );
       } else if (response.finalResult) {
         const f = response.finalResult;
         console.log(
           `FINAL    | total=${f.totalAudioMs}ms | score=${f.overallScore.toFixed(3)} | ` +
-            `label=${f.overallLabelRaw || f.overallLabel} | analyses=${f.analysisCount}`,
+            `label=${f.overallLabelRaw || f.overallLabel} | analyses=${f.analysisCount} | ` +
+            `silence_mean=${f.silencePctMean.toFixed(0)}% | wall=${f.wallMs}ms | rtf=${f.rtf.toFixed(3)}`,
         );
       }
     });
@@ -116,14 +115,7 @@ async function main() {
   const argv = process.argv.slice(2);
   const target = parseFlag(argv, "--target") ?? "localhost:50051";
 
-  const audioDir = path.join(__dirname, "..", "audio");
-  const wavs = fs.existsSync(audioDir)
-    ? fs
-        .readdirSync(audioDir)
-        .filter((f) => f.endsWith(".wav"))
-        .sort()
-        .map((f) => path.join(audioDir, f))
-    : [];
+  const wavs = resolveWavs(parseFlag(argv, "--audio-file"), parseFlag(argv, "--audio-dir"));
 
   console.error(`# transport=${transportLabel()}`);
 

@@ -21,11 +21,11 @@ services:
     ports:
       - "50051:50051"
     environment:
-      PORT: "50051"
-      SCENARIO_DEFAULT: "default"
+      GRPC_PORT: "50051"
+      SIM_SCENARIO_DEFAULT: "default"
       # Override the baked-in scenarios by mounting your own tree over
-      # /scenarios and pointing SCENARIOS_DIR at it. Uncomment:
-      # SCENARIOS_DIR: "/scenarios"
+      # /scenarios and pointing SIM_SCENARIOS_DIR at it. Uncomment:
+      # SIM_SCENARIOS_DIR: "/scenarios"
     # volumes:
     #   - ./custom-scenarios:/scenarios:ro
     restart: unless-stopped

@@ -1,21 +1,26 @@
 # aurigin-protos Python example runner.
 #
-# Wraps the `uv run server|client|phone-call|phone-call-burst` invocations
+# Wraps the `uv run client|phone-call|phone-call-burst|…` invocations
 # documented in examples/README.md so devs don't need to memorise the CLI
-# flags. Deps resolve from public PyPI — no CodeArtifact auth required.
+# flags, plus `sim-*` recipes that start each simulator under
+# ../simulator/. Deps resolve from public PyPI — no CodeArtifact auth
+# required.
 #
 # ─── transport / TLS ────────────────────────────────────────────────────────
 # Three modes; pick the recipe family that matches your server:
 #
-#   default recipes (TLS) — `just server` / `just client` / `just phone-call`
-#                           Auto-pick up the committed self-signed certs in
-#                           ../certs/. Use these when both sides are this
-#                           repo's example server.
+#   default recipes       — `just client` / `just phone-call`, TLS_MODE unset:
+#                           TLS with the committed self-signed certs in
+#                           ../certs/ when they exist. Use these against a
+#                           simulator started without TLS_MODE (uv run in
+#                           its directory). The `sim-*` recipes below start
+#                           simulators in plaintext — use `insecure-*` then.
 #
-#   `mtls-*` recipes      — same as above + `MTLS=1` so the server requires
+#   `mtls-*` recipes      — same as above + `TLS_MODE=mtls` (start the simulator
+#                           with TLS_MODE=mtls too) so the server requires
 #                           a client cert. Use when validating mutual TLS.
 #
-#   `insecure-*` recipes  — TLS_CA=/dev/null prefixed. Use when hitting a
+#   `insecure-*` recipes  — TLS_MODE=none prefixed. Use when hitting a
 #                           plaintext gRPC server (a backend-app dev box, a
 #                           dfs running locally without TLS, aurigin-router's
 #                           simulator on plaintext, …). The default `client`
@@ -26,10 +31,10 @@
 #
 # Argument convention:
 #   Only structural args (N concurrency, SCENARIO_ID) are positional.
-#   Everything else — --target, --audio, --duration, --stagger-ms, --csv,
+#   Everything else — --target, --audio-file, --audio-dir, --duration, --stagger-ms, --csv,
 #   --chunk-ms — is a CLI flag passed through verbatim. The recipes accept
 #   any trailing flags via `*FLAGS`, so you never have to remember a
-#   positional ordering, and `--audio FILE` can't accidentally land in the
+#   positional ordering, and `--audio-file FILE` can't accidentally land in the
 #   wrong slot.
 #
 # Discoverability:
@@ -39,13 +44,31 @@
 #
 # Cheat sheet:
 #   just sync                          # uv sync (installs deps)
-#   just server                        # scenario-driven simulator on :50051
-#   just client                        # client → localhost:50051 (TLS)
+#   just sim-deepfake                  # deepfake simulator, plaintext :50053, scenario `default`
+#   just sim-deepfake confidence_linear_ramp 50051   # pick scenario + port
+#   just sim-fingerprint               # fingerprint simulator, plaintext :50052
+#   just sim-replay                    # replay simulator, plaintext :50054 (random scores)
+#   SIM_SCORE_PATTERN=partial just sim-replay   # replay: genuine / replay / partial / borderline / flapping
+#   just sim-deepfake audio_paced      # deepfake paced by audio received, like aurigin-deepfake
+#   just sim-asr                       # asr simulator, plaintext :50055 (a turn every 2 s)
+#   just sim-asr-vad                   # asr simulator cutting turns on pauses, like aurigin-asr
+#   just sim-recording                 # recording simulator, plaintext :50056
+#   just sim-orchestrator              # client.v1 orchestrator simulator, :50053 (audio-paced)
+#   SIM_PACING=wallclock just sim-orchestrator   # historical canned verdicts
+#   just orchestrator-client --audio-file FILE   # stream a WAV through the orchestrator simulator
+#   (simulator settings are env vars named like the real services, e.g.
+#    MODEL_WINDOW_SECONDS=3 just sim-fingerprint;
+#    see examples/README.md "Simulators" and each simulator's README)
+#   just client                        # client → localhost:50051 (TLS auto)
+#   just insecure-client --target localhost:50053   # client → `just sim-deepfake`
+#   just insecure-replay-client --target localhost:50054   # replay client → `just sim-replay`
+#   just insecure-asr-client --target localhost:50055      # asr client → `just sim-asr`
+#   just insecure-recording-client --target localhost:50056 # recording client → `just sim-recording`
 #   just client --target 127.0.0.1:50051       # client → custom target
 #   just client --csv /tmp/out.csv             # client + CSV export
 #   just insecure-client                       # client → plaintext localhost
 #   just phone-call                            # paced WAV streamer → localhost (TLS)
-#   just phone-call --audio FILE --duration 30 # custom audio + duration
+#   just phone-call --audio-file FILE --duration 30 # custom audio + duration
 #   just insecure-phone-call                   # ↑ but plaintext
 #   just scenarios                             # list available scenarios
 #   just call ID                               # phone-call w/ scenario (10s default)
@@ -53,18 +76,18 @@
 #   just phone-call-burst 5 ID                                   # 5 concurrent calls of `ID`
 #   just phone-call-burst 5 ID --stagger-ms 500                  # + 500ms stagger
 #   just insecure-phone-call-burst 5                             # 5 plaintext bursts
-#   just insecure-phone-call-burst 10 --duration 30 --audio FILE # 10 × 30s of FILE
-#   just scan-file --file long.wav                               # offline batch scan (8 slices, TLS)
-#   just scan-file-extreme --file long.wav                       # extreme preset (90 × 40s slices)
-#   just scan-file-bench-no-vad --file long.wav                  # extreme + VAD-off bench floor
-#   just insecure-scan-file --file long.wav                      # scan-file → plaintext dfs
+#   just insecure-phone-call-burst 10 --duration 30 --audio-file FILE # 10 × 30s of FILE
+#   just scan-file --audio-file long.wav                               # offline batch scan (8 slices, TLS)
+#   just scan-file-extreme --audio-file long.wav                       # extreme preset (90 × 40s slices)
+#   just scan-file-bench-no-vad --audio-file long.wav                  # extreme + VAD-off bench floor
+#   just insecure-scan-file --audio-file long.wav                      # scan-file → plaintext dfs
 #   just fingerprint-client                                      # WavLM embedding client → localhost (TLS)
 #   just insecure-fingerprint-client                             # ↑ but plaintext
 #   just mtls-fingerprint-client                                 # ↑ with client cert
 #   just mtls-server                           # server in mTLS mode
 #   just mtls-call ID                          # phone-call in mTLS mode
 #   just mtls-phone-call-burst 5 ID            # 5 concurrent mTLS calls
-#   just mtls-scan-file --file long.wav        # offline scan under mTLS
+#   just mtls-scan-file --audio-file long.wav        # offline scan under mTLS
 #   just tls                                   # regenerate the committed self-signed certs
 #   just smoke                                 # end-to-end pytest
 #
@@ -122,9 +145,11 @@ default:
 #   just help client                  # client.py flags
 #   just help phone-call              # phone_call.py flags
 #   just help phone-call-burst        # phone_call_burst.py flags
-#   just help server                  # simulator flags
 #
-# Print the full CLI flag surface for ENTRY (client | phone-call | phone-call-burst | server).
+# Simulators take env vars, not flags — see each
+# ../simulator/<name>/README.md "Configuration" table.
+#
+# Print the full CLI flag surface for ENTRY (client | phone-call | phone-call-burst | scan-file | …).
 [group('help')]
 help ENTRY:
     @uv run {{ENTRY}} --help
@@ -149,16 +174,80 @@ clean:
 # ─── run ─────────────────────────────────────────────────────────────────────
 
 # The scenario-driven simulator lives in `examples/simulator/deepfake/`
-# now. `just server` used to run it from here; run it from that
-# directory instead:
-#   cd ../simulator/deepfake && uv run deepfake-simulator-service
-# or via docker-compose in that same directory. This recipe is kept
-# only to redirect anyone who muscle-memory-typed `just server`.
+# now. `just server` used to run it from here; use `just sim-deepfake`
+# (below) or run it from that directory. This recipe is kept only to
+# redirect anyone who muscle-memory-typed `just server`.
+[doc("Moved: prints how to start the deepfake simulator.")]
 [group('run')]
 server:
     @echo "server extracted to examples/simulator/deepfake/. Run:"
-    @echo "  cd ../simulator/deepfake && uv run deepfake-simulator-service"
+    @echo "  just sim-deepfake            # plaintext :50053, scenario 'default'"
+    @echo "  cd ../simulator/deepfake && uv run --no-sync deepfake-simulator-service   # TLS :50051 (example certs)"
     @exit 1
+
+# ─── simulators ──────────────────────────────────────────────────────────────
+# Start a simulator from its own package under ../simulator/<name>/.
+# `uv run --no-sync` skips re-installing the simulator package on every
+# start (the shared helpers are an editable install, so code changes are
+# picked up anyway). A simulator without a .venv yet is synced once first.
+# Plaintext: `TLS_MODE=none`, like the real services' default (with
+# TLS_MODE unset a simulator serves TLS when the committed self-signed
+# certs in ../certs/ exist). Plaintext is what a locally running
+# orchestrator (platform-backend-services) dials its consumers with.
+#
+# Ports follow the README convention so several simulators run side by
+# side. Deepfake defaults to :50053 rather than :50051 because a local
+# orchestrator holds :50051 for the SDK stream and points
+# DEEPFAKE_GRPC_URL at localhost:50053. Every recipe takes the port as its
+# last argument (it sets GRPC_PORT):
+#   just sim-deepfake                          # scenario `default`, :50053
+#   just sim-deepfake fake_detected_rising_curve
+#   just sim-deepfake default 50051
+#   just sim-replay 60054
+# Settings are env vars with the real services' names (ANALYSIS_INTERVAL_S,
+# VAD_ENABLED, …); simulator-only ones start with SIM_ (SIM_SCORE_PATTERN,
+# SIM_TURN_MODE, …). Prefix them: `ANALYSIS_INTERVAL_S=5 just sim-replay`.
+# `just scenarios` lists the deepfake scenario ids.
+
+# Deepfake simulator (scenario-driven), plaintext; SCENARIO = default scenario id.
+[group('simulators')]
+sim-deepfake SCENARIO="default" PORT="50053":
+    cd ../simulator/deepfake && { [ -d .venv ] || uv sync -q; } && GRPC_PORT={{PORT}} TLS_MODE=none SIM_SCENARIO_DEFAULT={{SCENARIO}} uv run --no-sync deepfake-simulator-service
+
+# Fingerprint simulator (deterministic embeddings), plaintext.
+[group('simulators')]
+sim-fingerprint PORT="50052":
+    cd ../simulator/fingerprint && { [ -d .venv ] || uv sync -q; } && GRPC_PORT={{PORT}} TLS_MODE=none uv run --no-sync fingerprint-simulator-service
+
+# Replay simulator (random scores; SIM_SCORE_PATTERN for fixed ones), plaintext.
+[group('simulators')]
+sim-replay PORT="50054":
+    cd ../simulator/replay && { [ -d .venv ] || uv sync -q; } && GRPC_PORT={{PORT}} TLS_MODE=none uv run --no-sync replay-simulator-service
+
+# ASR simulator (synthetic transcript turns), plaintext.
+[group('simulators')]
+sim-asr PORT="50055":
+    cd ../simulator/asr && { [ -d .venv ] || uv sync -q; } && GRPC_PORT={{PORT}} TLS_MODE=none uv run --no-sync asr-simulator-service
+
+# ASR simulator cutting turns on pauses like aurigin-asr (SIM_TURN_MODE=vad), plaintext.
+[group('simulators')]
+sim-asr-vad PORT="50055":
+    cd ../simulator/asr && { [ -d .venv ] || uv sync -q; } && GRPC_PORT={{PORT}} TLS_MODE=none SIM_TURN_MODE=vad uv run --no-sync asr-simulator-service
+
+# Recording simulator, plaintext.
+[group('simulators')]
+sim-recording PORT="50056":
+    cd ../simulator/recording && { [ -d .venv ] || uv sync -q; } && GRPC_PORT={{PORT}} TLS_MODE=none uv run --no-sync recording-simulator-service
+
+# Orchestrator simulator (aurigin.client.v1.AudioVerification, SDK surface; plaintext,
+# the orchestrator's own default — TLS sits in Traefik in front of it).
+# :50053 = its own default and `just orchestrator-client`'s default target. It
+# stands in for the whole orchestrator + backends chain, so it is not meant to
+# run alongside sim-deepfake (also :50053) — pass another port if you need both.
+[doc("Orchestrator simulator (client.v1, SDK surface), plaintext :50053.")]
+[group('simulators')]
+sim-orchestrator PORT="50053":
+    cd ../simulator/orchestrator && { [ -d .venv ] || uv sync -q; } && GRPC_PORT={{PORT}} uv run --no-sync orchestrator-simulator-service
 
 # Pass any client.py flag as a trailing argument:
 #   just client                                          # default target
@@ -166,19 +255,19 @@ server:
 #   just client --audio-dir ../audio/fixtures --csv /tmp/out.csv
 # Run `uv run client --help` for the full flag surface.
 #
-# Client → localhost:50051 (TLS); pass any client.py flag.
+# Deepfake client → localhost:50051 (TLS auto); pass any client.py flag.
 [group('run')]
 client *FLAGS:
     uv run client {{FLAGS}}
 
-# Picks first audio/*.wav by default, 10s @ localhost:50051 (TLS). Pass any
+# Picks first audio/*.wav by default, 10s @ localhost:50051 (TLS auto). Pass any
 # phone_call.py flag as a trailing argument:
 #   just phone-call                                      # defaults
 #   just phone-call --target 127.0.0.1:50051             # custom target
-#   just phone-call --audio ../audio/fixtures/test_call_silence.wav --duration 30
+#   just phone-call --audio-file ../audio/fixtures/test_call_silence.wav --duration 30
 # Run `uv run phone-call --help` for the full flag surface.
 #
-# Phone-call sim → localhost:50051 (TLS); pass any phone_call.py flag.
+# Paced phone call → localhost:50051 (TLS auto); pass any phone_call.py flag.
 [group('run')]
 phone-call *FLAGS:
     uv run phone-call {{FLAGS}}
@@ -187,16 +276,16 @@ phone-call *FLAGS:
 # pacing. Companion to `client` / `phone-call` for maximum-throughput file
 # analysis. Slices are 5-s aligned (kills tail-window artifacts) and share
 # one warm TLS channel. Pass any scan_file.py flag as a trailing argument:
-#   just scan-file --file ../audio/long.wav                    # defaults (8 slices)
-#   just scan-file --file long.wav --concurrency 32            # tune parallelism
-#   just scan-file --file long.wav --extreme                   # 90 slices × 40s (GPU-saturating)
-#   just scan-file --file long.wav --extreme --vad-mode off    # per-session VAD off (bench floor)
-#   just scan-file --file long.wav --extreme --csv /tmp/o.csv  # + CSV export
+#   just scan-file --audio-file ../audio/long.wav                    # defaults (8 slices)
+#   just scan-file --audio-file long.wav --concurrency 32            # tune parallelism
+#   just scan-file --audio-file long.wav --extreme                   # 90 slices × 40s (GPU-saturating)
+#   just scan-file --audio-file long.wav --extreme --vad-mode off    # per-session VAD off (bench floor)
+#   just scan-file --audio-file long.wav --extreme --csv /tmp/o.csv  # + CSV export
 # Run `uv run scan-file --help` for the full flag surface, including
 # `--vad-mode {auto,on,off}` and `--vad-threshold PCT` (both require
 # aurigin-protos ≥ 0.4).
 #
-# Offline batch scan → localhost:50051 (TLS); pass any scan_file.py flag.
+# Offline batch scan → localhost:50051 (TLS auto); pass any scan_file.py flag.
 [group('run')]
 scan-file *FLAGS:
     uv run scan-file {{FLAGS}}
@@ -229,16 +318,43 @@ scan-file-bench-no-vad *FLAGS:
 # details (offset, duration, fingerprint_code, dim, hex-preview of the first
 # 8 bytes of the embedding). Pair with the fingerprint simulator for local
 # runs:
-#   cd ../simulator/fingerprint && uv run fingerprint-simulator-service
+#   just sim-fingerprint   (then: just insecure-fingerprint-client --target localhost:50052)
 # Pass any fingerprint_client.py flag as a trailing argument:
 #   just fingerprint-client                                    # defaults
 #   just fingerprint-client --target 127.0.0.1:50051           # custom target
 #   just fingerprint-client --audio-dir ../audio/fixtures      # custom dir
 #
-# Fingerprint client → localhost:50051 (TLS); pass any fingerprint_client.py flag.
+# Fingerprint client → localhost:50051 (TLS auto); pass any fingerprint_client.py flag.
 [group('run')]
 fingerprint-client *FLAGS:
     uv run fingerprint-client {{FLAGS}}
+
+# Replay client — streams audio to `ReplayDetection.DetectReplay` and prints
+# each AnalysisResult (score, label, confidence, silence) + the FinalResult.
+#   just sim-replay   (then: just insecure-replay-client --target localhost:50054)
+#
+# Replay client → localhost:50051 (TLS auto); pass any replay_client.py flag.
+[group('run')]
+replay-client *FLAGS:
+    uv run replay-client {{FLAGS}}
+
+# ASR client — streams audio to `Transcription.Transcribe` and prints each
+# TranscriptTurn + the FinalResult.
+#   just sim-asr-vad   (then: just insecure-asr-client --target localhost:50055)
+#
+# ASR client → localhost:50051 (TLS auto); pass any asr_client.py flag.
+[group('run')]
+asr-client *FLAGS:
+    uv run asr-client {{FLAGS}}
+
+# Recording client — streams audio to `Recording.Record` and prints the
+# session, completion (URI, duration, bytes, format, sha256) or error.
+#   just sim-recording   (then: just insecure-recording-client --target localhost:50056)
+#
+# Recording client → localhost:50051 (TLS auto); pass any recording_client.py flag.
+[group('run')]
+recording-client *FLAGS:
+    uv run recording-client {{FLAGS}}
 
 # Orchestrator client — targets `aurigin.client.v1.AudioVerification`
 # (pair with `examples/simulator/orchestrator/` for local runs).
@@ -252,6 +368,7 @@ fingerprint-client *FLAGS:
 #   just orchestrator-client --duration 30                          # longer session
 #
 # Run `uv run orchestrator-client --help` for the full flag surface.
+[doc("Orchestrator client → localhost:50053 sim (demo token, --tls auto); pass any orchestrator_client.py flag.")]
 [group('run')]
 orchestrator-client *FLAGS:
     uv run orchestrator-client {{FLAGS}}
@@ -265,13 +382,13 @@ orchestrator-client *FLAGS:
 # List loadable scenarios as `<id>  <description>`.
 [group('scenarios')]
 scenarios:
-    @PYTHONPATH="../simulator/deepfake/src:$PYTHONPATH" uv run python -c "from deepfake_simulator_service.sim import load_scenarios; ss = load_scenarios('../scenarios'); [print(f'{s.id:38s}  {s.description}') for s in sorted(ss.values(), key=lambda s: s.id)]"
+    @PYTHONPATH="../simulator/deepfake/src:../simulator/_shared/src:${PYTHONPATH:-}" uv run --extra test python -c "from deepfake_simulator_service.sim import load_scenarios; ss = load_scenarios('../scenarios'); [print(f'{s.id:38s}  {s.description}') for s in sorted(ss.values(), key=lambda s: s.id)]"
 
 # Defaults to a 10-second call so most curves fire ≥1 analysis even on short
 # scenarios. Pass any phone_call.py flag as a trailing argument:
 #   just call fake_detected_rising_curve                 # default 10s
 #   just call fake_detected_rising_curve --duration 30   # custom duration
-#   just call fake_detected_rising_curve --audio ../audio/fixtures/test_call_silence.wav
+#   just call fake_detected_rising_curve --audio-file ../audio/fixtures/test_call_silence.wav
 #
 # Phone-call against the local server, requesting a specific scenario.
 [group('scenarios')]
@@ -297,44 +414,45 @@ phone-call-burst N SCENARIO_ID *FLAGS:
 
 # ─── mtls ───────────────────────────────────────────────────────────────────
 
-# These are just `MTLS=1` shortcuts on top of the recipes above. Functionally
-# identical to prefixing `MTLS=1` yourself; recipes exist so the path is
+# These are just `TLS_MODE=mtls` (client cert) shortcuts on top of the recipes above.
+# Functionally identical to prefixing `TLS_MODE=mtls` yourself; recipes exist so the path is
 # discoverable in `just --list` and aliases stay in sync if the underlying
 # recipe signature changes.
 
-# Simulator now lives in `examples/simulator/deepfake/` — set MTLS=1 in
-# that directory instead:
-#   cd ../simulator/deepfake && MTLS=1 uv run deepfake-simulator-service
+# Simulator now lives in `examples/simulator/deepfake/` — start it with
+# TLS_MODE=mtls there instead (TLS + client-cert auth, committed certs, :50051):
+#   cd ../simulator/deepfake && TLS_MODE=mtls uv run --no-sync deepfake-simulator-service
+[doc("Moved: prints how to start the deepfake simulator with TLS_MODE=mtls.")]
 [group('mtls')]
 mtls-server:
-    @echo "server extracted to examples/simulator/deepfake/. Run:"
-    @echo "  cd ../simulator/deepfake && MTLS=1 uv run deepfake-simulator-service"
+    @echo "server extracted to examples/simulator/deepfake/. Run (mTLS on :50051):"
+    @echo "  cd ../simulator/deepfake && TLS_MODE=mtls uv run --no-sync deepfake-simulator-service"
     @exit 1
 
 # Same as `just call`, but presents the example client cert.
 [group('mtls')]
 mtls-call SCENARIO_ID *FLAGS:
-    MTLS=1 just call {{SCENARIO_ID}} {{FLAGS}}
+    TLS_MODE=mtls just call {{SCENARIO_ID}} {{FLAGS}}
 
 # Same as `just phone-call-burst`, but every concurrent stream is mTLS.
 [group('mtls')]
 mtls-phone-call-burst N SCENARIO_ID *FLAGS:
-    MTLS=1 just phone-call-burst {{N}} {{SCENARIO_ID}} {{FLAGS}}
+    TLS_MODE=mtls just phone-call-burst {{N}} {{SCENARIO_ID}} {{FLAGS}}
 
 # Same as `just scan-file`, but every one of the N concurrent slice
 # streams presents the example client cert. Use when the dfs is
 # configured to require mTLS (aurigin.ai staging/prod, or any deployment
-# with GRPC_CLIENT_AUTH=required).
+# with TLS_MODE=mtls).
 #
 # Offline batch scan → localhost:50051 (mTLS); pass any scan_file.py flag.
 [group('mtls')]
 mtls-scan-file *FLAGS:
-    MTLS=1 just scan-file {{FLAGS}}
+    TLS_MODE=mtls just scan-file {{FLAGS}}
 
 # Same as `just fingerprint-client`, but presents the example client cert.
 [group('mtls')]
 mtls-fingerprint-client *FLAGS:
-    MTLS=1 just fingerprint-client {{FLAGS}}
+    TLS_MODE=mtls just fingerprint-client {{FLAGS}}
 
 # ─── insecure (plaintext) ────────────────────────────────────────────────────
 
@@ -344,17 +462,16 @@ mtls-fingerprint-client *FLAGS:
 # wired up the example certs. The default TLS recipes will fail handshake
 # against such servers with a cryptic OpenSSL "WRONG_VERSION_NUMBER" error.
 #
-# Implementation: TLS_CA=/dev/null. tls.py treats a missing CA file as
-# "insecure mode" and skips ssl_channel_credentials, falling back to
-# grpc.insecure_channel.
+# Implementation: TLS_MODE=none — the same setting as the simulators and
+# the real services; common/tls.py then opens grpc.insecure_channel.
 
 # Defaults to localhost:50051; override with `--target HOST:PORT`. Pass any
 # client.py flag as a trailing argument.
 #
-# Client → plaintext localhost:50051; pass any client.py flag.
+# Deepfake client → plaintext localhost:50051; pass any client.py flag.
 [group('insecure')]
 insecure-client *FLAGS:
-    TLS_CA=/dev/null uv run client {{FLAGS}}
+    TLS_MODE=none uv run client {{FLAGS}}
 
 # Defaults to localhost:50051; override with `--target HOST:PORT`. Pass any
 # phone_call.py flag as a trailing argument.
@@ -362,7 +479,7 @@ insecure-client *FLAGS:
 # Phone-call → plaintext localhost:50051; pass any phone_call.py flag.
 [group('insecure')]
 insecure-phone-call *FLAGS:
-    TLS_CA=/dev/null uv run phone-call {{FLAGS}}
+    TLS_MODE=none uv run phone-call {{FLAGS}}
 
 # Only useful if the plaintext server honors x-scenario-id metadata
 # (e.g. aurigin-router's simulator). Real backends ignore it.
@@ -370,21 +487,21 @@ insecure-phone-call *FLAGS:
 # Phone-call against a plaintext server, requesting a specific scenario.
 [group('insecure')]
 insecure-call SCENARIO_ID *FLAGS:
-    TLS_CA=/dev/null uv run phone-call --scenario-id {{SCENARIO_ID}} {{FLAGS}}
+    TLS_MODE=none uv run phone-call --scenario-id {{SCENARIO_ID}} {{FLAGS}}
 
 # The recommended way to load-test a real backend (which is typically
 # plaintext on internal networks). Only N is positional; everything else is
-# a trailing CLI flag so the recipe never silently consumes `--audio`/etc.:
+# a trailing CLI flag so the recipe never silently consumes `--audio-file`/etc.:
 #   just insecure-phone-call-burst 10                                      # 10 × default duration
 #   just insecure-phone-call-burst 10 --duration 30                        # 10 × 30s
 #   just insecure-phone-call-burst 10 --duration 30 --stagger-ms 500       # + stagger
-#   just insecure-phone-call-burst 10 --audio ../audio/fixtures/test_call_silence.wav
+#   just insecure-phone-call-burst 10 --audio-file ../audio/fixtures/test_call_silence.wav
 #   just insecure-phone-call-burst 10 --target dfs.internal:50051 --csv /tmp/out.csv
 #
 # N concurrent plaintext calls; pass any phone_call_burst.py flag.
 [group('insecure')]
 insecure-phone-call-burst N *FLAGS:
-    TLS_CA=/dev/null uv run phone-call-burst --concurrency {{N}} {{FLAGS}}
+    TLS_MODE=none uv run phone-call-burst --concurrency {{N}} {{FLAGS}}
 
 # Plaintext variant of `just scan-file`. Use against a dfs / backend that
 # is not running TLS (local dev, aurigin-router's plaintext simulator,
@@ -393,7 +510,7 @@ insecure-phone-call-burst N *FLAGS:
 # Offline batch scan → plaintext localhost:50051; pass any scan_file.py flag.
 [group('insecure')]
 insecure-scan-file *FLAGS:
-    TLS_CA=/dev/null uv run scan-file {{FLAGS}}
+    TLS_MODE=none uv run scan-file {{FLAGS}}
 
 # Plaintext variant of `just fingerprint-client`. Use against a fingerprint
 # service / simulator that isn't running TLS (local dev without certs,
@@ -403,14 +520,30 @@ insecure-scan-file *FLAGS:
 # Fingerprint client → plaintext localhost:50051; pass any fingerprint_client.py flag.
 [group('insecure')]
 insecure-fingerprint-client *FLAGS:
-    TLS_CA=/dev/null uv run fingerprint-client {{FLAGS}}
+    TLS_MODE=none uv run fingerprint-client {{FLAGS}}
+
+# Replay client → plaintext localhost:50051; pass any replay_client.py flag.
+[group('insecure')]
+insecure-replay-client *FLAGS:
+    TLS_MODE=none uv run replay-client {{FLAGS}}
+
+# ASR client → plaintext localhost:50051; pass any asr_client.py flag.
+[group('insecure')]
+insecure-asr-client *FLAGS:
+    TLS_MODE=none uv run asr-client {{FLAGS}}
+
+# Recording client → plaintext localhost:50051; pass any recording_client.py flag.
+[group('insecure')]
+insecure-recording-client *FLAGS:
+    TLS_MODE=none uv run recording-client {{FLAGS}}
 
 # ─── tls ────────────────────────────────────────────────────────────────────
 
 # DO NOT USE THESE KEYS IN PRODUCTION — they're checked into the public repo.
 # Server cert SANs cover localhost, 127.0.0.1, ::1; both certs valid for 100
-# years. The server + clients auto-detect ../certs/server.{crt,key} for TLS;
-# MTLS=1 additionally activates ../certs/client.{crt,key} on both sides.
+# years. Simulators (TLS_MODE unset) and clients auto-detect
+# ../certs/server.{crt,key} for TLS; for mTLS start the simulator with
+# TLS_MODE=mtls and the client too (../certs/client.{crt,key}).
 #
 # Regenerate the committed self-signed example certs (server + client).
 [group('tls')]
@@ -424,7 +557,7 @@ tls:
         -keyout ../certs/client.key -out ../certs/client.crt -days 36500 \
         -subj "/CN=aurigin-protos-example-client/O=Example only — DO NOT USE IN PRODUCTION"
     @echo "→ ../certs/server.{crt,key} + ../certs/client.{crt,key} regenerated."
-    @echo "  TLS picks up automatically; mTLS picks up when you set MTLS=1."
+    @echo "  TLS picks up automatically; mTLS: TLS_MODE=mtls on simulator and client."
 
 # Generate a proper CA-based mTLS bundle: 1 root CA, 1 server cert, N
 # client certs (all EC P-256, signed by the CA). Different shape from
@@ -444,7 +577,8 @@ tls:
 #   CLIENT_COUNT=5 just mtls-bundle                                 # 5 clients instead of 3
 #
 # Wiring is printed after generation. Deploy server files to the deepfake
-# host, keep client-N files on the caller side and set MTLS=1.
+# host, keep client-N files on the caller side and set TLS_MODE=mtls.
+[doc("Generate a CA + server cert + N client certs (mTLS bundle).")]
 [group('tls')]
 mtls-bundle:
     ../../scripts/gen-mtls-bundle.sh
@@ -476,6 +610,7 @@ mtls-bundle:
 #   REUSE_KEY=../secure/pki/wit-client.key \
 #       just mtls-client-csr wit-client ../secure/pki
 #   # → wit-client.csr (new CSR, bound to the existing key)
+[doc("Client side: new private key + CSR for CN (REUSE_KEY to keep a key).")]
 [group('tls')]
 mtls-client-csr CN *OUTDIR:
     ../../scripts/gen-client-csr.sh {{CN}} {{OUTDIR}}
@@ -490,6 +625,7 @@ mtls-client-csr CN *OUTDIR:
 # Usage:
 #   just mtls-sign-csr /tmp/incoming/foo.csr             # signed cert next to CSR
 #   just mtls-sign-csr /tmp/incoming/foo.csr /tmp/out    # signed cert in /tmp/out
+[doc("CA side: sign a client CSR against CA_CRT / CA_KEY.")]
 [group('tls')]
 mtls-sign-csr CSR *OUTDIR:
     ../../scripts/sign-client-csr.sh {{CSR}} {{OUTDIR}}
@@ -505,6 +641,7 @@ mtls-sign-csr CSR *OUTDIR:
 #   just mtls-ca my-company-root                 # writes to cwd
 #   just mtls-ca my-company-root /secure/pki     # writes to /secure/pki
 #   DAYS=3650 just mtls-ca my-company-root       # 10-year root
+[doc("Create a root CA (trust anchor).")]
 [group('tls')]
 mtls-ca NAME *OUTDIR:
     ../../scripts/gen-mtls-ca.sh {{NAME}} {{OUTDIR}}
@@ -533,6 +670,7 @@ mtls-ca NAME *OUTDIR:
 #       just mtls-sign-csr /tmp/incoming/customer-a.csr
 #
 # Ship (leaf.crt + intermediate.crt) as a concatenated chain to the caller.
+[doc("Create an intermediate CA under CA_CRT / CA_KEY (short-lived trust).")]
 [group('tls')]
 mtls-intermediate NAME *OUTDIR:
     ../../scripts/gen-mtls-intermediate.sh {{NAME}} {{OUTDIR}}
@@ -542,7 +680,7 @@ mtls-intermediate NAME *OUTDIR:
 # separate step from CA creation.
 #
 # Named `mtls-server-cert` (not `mtls-server`) because the latter already
-# exists in the run-with-MTLS-mode recipe group above — this one is a
+# exists in the run-with-mTLS recipe group above — this one is a
 # cert-generation operation, not a server-runtime shortcut.
 #
 # SANs argument: comma-separated "IP:<addr>" or "DNS:<name>" entries.
@@ -555,6 +693,7 @@ mtls-intermediate NAME *OUTDIR:
 # Usage:
 #   CA_CRT=./ca.crt CA_KEY=./ca.key \
 #       just mtls-server-cert myserver "IP:192.0.2.10,DNS:localhost,IP:127.0.0.1"
+[doc("Mint a server cert with SANS against CA_CRT / CA_KEY.")]
 [group('tls')]
 mtls-server-cert NAME SANS *OUTDIR:
     ../../scripts/gen-mtls-server.sh {{NAME}} {{SANS}} {{OUTDIR}}
@@ -571,13 +710,17 @@ mtls-server-cert NAME SANS *OUTDIR:
 # Usage:
 #   CA_CRT=./ca.crt CA_KEY=./ca.key just mtls-client-cert my-service
 #   CA_CRT=./ca.crt CA_KEY=./ca.key just mtls-client-cert my-service /tmp/certs
+[doc("Mint a client cert + key against CA_CRT / CA_KEY (local shortcut).")]
 [group('tls')]
 mtls-client-cert NAME *OUTDIR:
     ../../scripts/gen-mtls-client.sh {{NAME}} {{OUTDIR}}
 
 # ─── test ────────────────────────────────────────────────────────────────────
 
-# End-to-end smoke tests (spawns server + client, asserts output).
+# End-to-end smoke tests (spawns server + client, asserts output), then the
+# shared simulator helpers' unit tests (examples/simulator/_shared).
+[doc("End-to-end smoke tests + shared simulator helper tests.")]
 [group('test')]
 smoke:
     uv run --extra test pytest tests/ -v
+    uv run --no-project --with pytest python -m pytest ../simulator/_shared -v

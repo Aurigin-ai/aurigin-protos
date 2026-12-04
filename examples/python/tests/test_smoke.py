@@ -28,6 +28,8 @@ import pytest
 EXAMPLES_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = EXAMPLES_DIR.parent.parent
 SIMULATOR_SRC = REPO_ROOT / "examples" / "simulator" / "deepfake" / "src"
+# Shared simulator helpers (aurigin-simulator-common), imported by the simulator.
+SHARED_SRC = REPO_ROOT / "examples" / "simulator" / "_shared" / "src"
 
 
 def _free_port() -> int:
@@ -55,7 +57,8 @@ def _wait_for_port(port: int, timeout: float = 15.0) -> bool:
 @pytest.fixture
 def env() -> dict[str, str]:
     """Environment with PYTHONPATH covering the generated stubs + example dir
-    + the simulator package src/ (so `python -m deepfake_simulator_service`
+    + the simulator package src/ + the shared helpers' src/ (so
+    `python -m deepfake_simulator_service`
     resolves without a full `uv sync` in CI).
     """
     return {
@@ -65,6 +68,7 @@ def env() -> dict[str, str]:
                 str(REPO_ROOT / "gen" / "py"),
                 str(EXAMPLES_DIR),
                 str(SIMULATOR_SRC),
+                str(SHARED_SRC),
                 os.environ.get("PYTHONPATH", ""),
             ]
         ),
@@ -78,7 +82,7 @@ def server(env: dict[str, str]):
     port = _free_port()
     proc = subprocess.Popen(
         [sys.executable, "-m", "deepfake_simulator_service"],
-        env={**env, "PORT": str(port)},
+        env={**env, "GRPC_PORT": str(port)},
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
@@ -119,9 +123,8 @@ def test_client_silence_roundtrip(server, env: dict[str, str], tmp_path):
     assert result.returncode == 0, f"client failed: stderr={result.stderr}"
     assert "Session:" in result.stdout, f"missing session line in:\n{result.stdout}"
     assert "FINAL" in result.stdout
-    # Simulator issues per-session ids like 'sim-<32 hex>' (matches dfs's
-    # specific value — just that the server emitted one.
-    assert "sim-" in result.stdout, f"missing simulator session id prefix in:\n{result.stdout}"
+    # Session ids have aurigin-deepfake's shape, 'pre-<32 hex>'. Pin the prefix only.
+    assert "pre-" in result.stdout, f"missing session id prefix in:\n{result.stdout}"
     # NOTE: we deliberately don't assert AnalysisResult lines here. The
     # scenario-driven server emits curve samples at wallclock 1 s / 2 s / 3 s,
     # but client.py's silence fallback sends all 6 × 500 ms chunks back-to-back
@@ -175,7 +178,7 @@ def test_phone_call_wav_roundtrip(server, env: dict[str, str], fixture_name: str
         [
             sys.executable,
             str(EXAMPLES_DIR / "phone_call.py"),
-            "--audio", str(fixture),
+            "--audio-file", str(fixture),
             "--duration", "1",
             "--chunk-ms", "100",
             "--target", f"localhost:{port}",
@@ -231,7 +234,7 @@ def test_phone_call_backend_simulation(
         [
             sys.executable,
             str(EXAMPLES_DIR / "phone_call.py"),
-            "--audio", str(fixture),
+            "--audio", str(fixture),  # old name, kept as an alias
             "--duration", str(duration_s),
             "--chunk-ms", "100",
             "--target", f"localhost:{port}",

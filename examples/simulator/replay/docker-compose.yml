@@ -29,7 +29,8 @@ services:
       # sims (both also default to 50051). See the top-of-file note.
       - "50051:50051"
     environment:
-      PORT: "50051"
-      WINDOW_MS: "3000"        # matches the halo-3 replay-detector training config
+      GRPC_PORT: "50051"
+      ANALYSIS_INTERVAL_S: "3.0"   # matches the halo-3 replay-detector training config
       DECISION_THRESHOLD: "0.5"
+      SIM_SCORE_PATTERN: "${SIM_SCORE_PATTERN:-random}"   # random | genuine | replay | partial | borderline | flapping | 0.2,0.8,…
     restart: unless-stopped

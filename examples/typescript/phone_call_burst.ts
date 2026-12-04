@@ -22,7 +22,7 @@
 //     real backend.
 //
 // CLI:
-//   tsx phone_call_burst.ts [--audio FILE] [--target localhost:50051]
+//   tsx phone_call_burst.ts [--audio-file FILE] [--target localhost:50051]
 //                           [--chunk-ms 20] [--duration 30]
 //                           [-c|--concurrency 5] [--stagger-ms 500]
 //                           [--scenario-id ID] [--csv PATH]
@@ -62,13 +62,13 @@ function resolveAudio(arg: string | null): string {
   }
   const audioDir = path.join(__dirname, "..", "audio");
   if (!fs.existsSync(audioDir)) {
-    throw new Error("No --audio supplied and examples/audio/ does not exist.");
+    throw new Error("No --audio-file supplied and examples/audio/ does not exist.");
   }
   const wavs = fs.readdirSync(audioDir).filter((f) => f.endsWith(".wav")).sort();
   if (wavs.length === 0) {
     throw new Error(
-      "No --audio supplied and no .wav files found in examples/audio/. " +
-        "Drop a 16-bit PCM or 32-bit IEEE-float WAV in examples/audio/ or pass one with --audio.",
+      "No --audio-file supplied and no .wav files found in examples/audio/. " +
+        "Drop a 16-bit PCM or 32-bit IEEE-float WAV in examples/audio/ or pass one with --audio-file.",
     );
   }
   return path.join(audioDir, wavs[0]);
@@ -168,7 +168,7 @@ function parseArgs(argv: string[]): Args {
     const arg = argv[i];
     const next = () => argv[++i];
     switch (arg) {
-      case "--audio": out.audio = next(); break;
+      case "--audio-file": case "--audio": out.audio = next(); break;  // --audio: old name
       case "--duration": out.duration = Number(next()); break;
       case "--max-wall-s": out.maxWallS = Number(next()); break;
       case "--chunk-ms": out.chunkMs = Number(next()); break;
@@ -178,7 +178,7 @@ function parseArgs(argv: string[]): Args {
       case "--scenario-id": out.scenarioId = next(); break;
       case "--csv": out.csv = next(); break;
       case "-h": case "--help":
-        console.log("Usage: tsx phone_call_burst.ts [--audio FILE] [--duration SEC]");
+        console.log("Usage: tsx phone_call_burst.ts [--audio-file FILE] [--duration SEC]");
         console.log("                               [--max-wall-s SEC]");
         console.log("                               [--chunk-ms MS] [--target HOST:PORT]");
         console.log("                               [-c|--concurrency N] [--stagger-ms MS]");
