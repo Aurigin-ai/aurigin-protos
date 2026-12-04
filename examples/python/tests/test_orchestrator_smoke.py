@@ -84,7 +84,7 @@ def server(env: dict[str, str]):
     port = _free_port()
     proc = subprocess.Popen(
         [sys.executable, "-m", "orchestrator_simulator_service"],
-        env={**env, "PORT": str(port)},
+        env={**env, "GRPC_PORT": str(port)},
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,

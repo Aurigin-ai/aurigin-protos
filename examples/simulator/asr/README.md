@@ -5,11 +5,11 @@ Deterministic gRPC simulator for
 
 Cuts the client's `AudioFrame` stream into `TranscriptTurn`s, then sends
 a terminal `FinalResult` at end-of-stream. Two ways to cut, chosen by
-`TURN_MODE`:
+`SIM_TURN_MODE`:
 
-| `TURN_MODE` | Turns | Use it for |
+| `SIM_TURN_MODE` | Turns | Use it for |
 |---|---|---|
-| `fixed` (default) | One turn every `TURN_MS` (2000 ms) of audio received, regardless of content. | Predictable wire-shape tests. |
+| `fixed` (default) | One turn every `SIM_TURN_MS` (2000 ms) of audio received, regardless of content. | Predictable wire-shape tests. |
 | `vad` | Cut on **pauses in speech**, like the real aurigin-asr. Silence gives no turns. | Seeing what the real service would send for the audio you stream. |
 
 Each turn's `text` is drawn deterministically from a fixed vocabulary
@@ -27,12 +27,12 @@ a scenario system if / when transcript-behaviour tests need it.
 
 ```bash
 cd examples/simulator/asr
-docker compose up --build                 # TURN_MODE=fixed
-TURN_MODE=vad docker compose up --build   # cut turns on pauses, like aurigin-asr
+docker compose up --build                 # SIM_TURN_MODE=fixed
+SIM_TURN_MODE=vad docker compose up --build   # cut turns on pauses, like aurigin-asr
 ```
 
 Listens on `localhost:50051` insecurely (no `./certs` volume mounted).
-With plain Docker: `docker run -e TURN_MODE=vad -p 50055:50051 aurigin/asr-simulator-service:local`.
+With plain Docker: `docker run -e SIM_TURN_MODE=vad -p 50055:50051 aurigin/asr-simulator-service:local`.
 
 ## Run — directly with `uv` (dev)
 
@@ -40,22 +40,22 @@ With plain Docker: `docker run -e TURN_MODE=vad -p 50055:50051 aurigin/asr-simul
 cd examples/simulator/asr
 uv sync
 uv run asr-simulator-service
-TURN_MODE=vad uv run asr-simulator-service
+SIM_TURN_MODE=vad uv run asr-simulator-service
 ```
 
-Default port `50051`; override with `PORT=…`. Auto-detects
+Default port `50051`; override with `GRPC_PORT=…`. Auto-detects
 `examples/certs/server.{crt,key}` for TLS-by-default when running from
 the repo tree — the same committed self-signed certs the sibling
-simulators use. Set `TLS_CERT= TLS_KEY=` (empty) to serve plaintext,
+simulators use. Set `TLS_MODE=none` to serve plaintext,
 which is how a locally running orchestrator dials its consumers:
 
 ```bash
 # from examples/python/ — plaintext on :50055
-just sim-asr                # TURN_MODE=fixed
-just sim-asr-vad            # TURN_MODE=vad
+just sim-asr                # SIM_TURN_MODE=fixed
+just sim-asr-vad            # SIM_TURN_MODE=vad
 ```
 
-## `TURN_MODE=vad` — like the real service
+## `SIM_TURN_MODE=vad` — like the real service
 
 Same rules and defaults as aurigin-asr's turn cutter (aurigin-core
 `TurnCutter`), via the shared [`../_shared`](../_shared/README.md)
@@ -88,7 +88,7 @@ frames).
 
 The one substitution: the real service asks **Silero VAD** for the
 speech probability; the simulator derives it from frame energy
-(`0.5 + (level_dbfs − SPEECH_FLOOR_DBFS) / 20`, clamped to [0, 1]). It
+(`0.5 + (level_dbfs − SIM_SPEECH_FLOOR_DBFS) / 20`, clamped to [0, 1]). It
 tells speech from silence or quiet line noise, but counts loud
 non-speech noise as speech.
 
@@ -96,29 +96,28 @@ non-speech noise as speech.
 
 | Env | Default | Purpose |
 |---|---|---|
-| `PORT` | `50051` | gRPC listen port. |
-| `TURN_MODE` | `fixed` | `fixed` or `vad` (see above). |
-| `TURN_MS` | `2000` | `fixed` mode: audio duration per emitted `TranscriptTurn`, in ms. |
+| `GRPC_PORT` | `50051` | gRPC listen port. |
+| `SIM_TURN_MODE` | `fixed` | `fixed` or `vad` (see above). |
+| `SIM_TURN_MS` | `2000` | `fixed` mode: audio duration per emitted `TranscriptTurn`, in ms. |
 | `PAUSE_MS` | `800` | `vad` mode: non-speech that closes a turn. |
 | `MAX_TURN_MS` | `10000` | `vad` mode: longest turn, pre-roll included. |
 | `MIN_SPEECH_MS` | `300` | `vad` mode: shortest amount of speech kept as a turn. |
 | `PRE_ROLL_MS` | `200` | `vad` mode: audio kept before the first speech frame. |
 | `CUT_SEARCH_MS` | `1500` | `vad` mode: window searched for the quietest frame at a max-length cut. |
 | `VAD_THRESHOLD` | `0.5` | `vad` mode: speech-probability threshold, 0–1. |
-| `SPEECH_FLOOR_DBFS` | `-40` | `vad` mode: frame level scoring exactly 0.5 (speech at the default threshold). |
-| `MODEL_NAME` | `parakeet-sim` | Value echoed on `CreateSessionResponse.model_name`. |
-| `MODEL_VERSION` | `0.0.0-sim` | Value echoed on `CreateSessionResponse.model_version` and `FinalResult.model_version`. |
-| `TLS_CERT` | `examples/certs/server.crt` | Server certificate for TLS. Set it (and `TLS_KEY`) empty or to a non-existent path to force insecure mode. |
-| `TLS_KEY` | `examples/certs/server.key` | Server private key for TLS. |
-| `MTLS` | unset | When `1` / `true`, requires client certificates signed by `TLS_CLIENT_CA`. |
-| `TLS_CLIENT_CA` | `examples/certs/client.crt` | CA bundle used to verify client certs when `MTLS=1`. |
+| `SIM_SPEECH_FLOOR_DBFS` | `-40` | `vad` mode: frame level scoring exactly 0.5 (speech at the default threshold). |
+| `MODEL_NAME` | `parakeet-tdt-0.6b-v3` | `CreateSessionResponse.model_name` (aurigin-asr's setting). |
+| `MODEL_REVISION` | `sim` | `CreateSessionResponse.model_version` and `FinalResult.model_version`. |
+| `TLS_MODE` | unset | `none` \| `tls` \| `mtls`, as in the real services. Unset: TLS when the example certs exist, else plaintext. |
+| `TLS_CERT` / `TLS_KEY` | `<repo>/examples/certs/server.{crt,key}` | Server keypair for `tls` / `mtls`; missing files stop the simulator at start-up. |
+| `TLS_CLIENT_CA` | `<repo>/examples/certs/client.crt` | CA that client certificates must chain to (`mtls`). |
 
 ## What it does NOT simulate
 
 - **Speech recognition.** Turn text comes from a fixed vocabulary.
 - **Silero VAD** (`vad` mode uses energy instead, see above). In
   `fixed` mode there is no speech detection at all: silence produces
-  turns too, and buffered audio shorter than `TURN_MS` at stream close
+  turns too, and buffered audio shorter than `SIM_TURN_MS` at stream close
   is dropped.
 - **Empty-text skip.** Real ASR drops turns whose transcription came
   back empty; the simulator always emits non-empty text, so the

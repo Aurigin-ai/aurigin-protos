@@ -269,8 +269,17 @@ function printNotification(n: { type: number; message: string; attributes: { [ke
   console.log(`NOTICE  | type=${type} message=${JSON.stringify(n.message)}`);
   const attrs = Object.entries(n.attributes ?? {}).sort(([a], [b]) => a.localeCompare(b));
   if (attrs.length > 0) {
-    console.log(`        | ${attrs.map(([k, v]) => `${k}=${v}`).join(" ")}`);
+    console.log(`        | ${attrs.map(([k, v]) => `${k}=${attrValue(k, v)}`).join(" ")}`);
   }
+}
+
+/** Attribute values as sent, with enum numbers named: codec=1 (S16LE). */
+function attrValue(key: string, value: string): string {
+  if (key === "codec" && /^\d+$/.test(value)) {
+    const name = AudioCodec[Number(value)];
+    if (typeof name === "string") return `${value} (${name.replace(/^AUDIO_CODEC_/, "")})`;
+  }
+  return value;
 }
 
 function attrSuffix(endpoint: number | undefined, trackId: string | undefined): string {
@@ -360,7 +369,7 @@ async function run(args: Args): Promise<void> {
         console.log(
           `VERDICT | consumer=${v.consumerName} offset=${v.audioOffsetMs}ms ` +
           `label=${v.labelRaw || v.label} score=${v.score.toFixed(3)} ` +
-          `confidence=${v.confidence.toFixed(3)}` +
+          `confidence=${v.confidence.toFixed(3)} silence=${v.silencePct.toFixed(0)}%` +
           attrSuffix(v.endpoint, v.trackId)
         );
       } else if (resp.embeddingVerdict) {
@@ -393,8 +402,9 @@ async function run(args: Args): Promise<void> {
         for (const pc of f.perConsumer) {
           let line =
             `        | consumer=${pc.consumerName} ` +
-            `label=${pc.overallLabelRaw || pc.overallLabel} ` +
-            `score=${pc.overallScore.toFixed(3)} count=${pc.analysisCount}`;
+            `label=${pc.overallLabelRaw || pc.overallLabel || "-"} ` +
+            `score=${pc.overallScore.toFixed(3)} count=${pc.analysisCount} ` +
+            `silence_mean=${pc.silencePctMean.toFixed(0)}%`;
           if (pc.modelVersion) line += ` model_version=${pc.modelVersion}`;
           console.log(line);
         }

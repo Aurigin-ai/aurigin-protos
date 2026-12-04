@@ -81,7 +81,7 @@ def server(env: dict[str, str]):
     port = _free_port()
     proc = subprocess.Popen(
         [sys.executable, "-m", "asr_simulator_service"],
-        env={**env, "PORT": str(port)},
+        env={**env, "GRPC_PORT": str(port)},
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
@@ -120,7 +120,7 @@ def test_client_silence_roundtrip(server, env: dict[str, str], tmp_path):
     fallback path runs deterministically regardless of whatever WAVs the
     dev has dropped into examples/audio/ locally.
 
-    The simulator's default TURN_MS=2000 means 4 s of audio produces
+    The simulator's default SIM_TURN_MS=2000 means 4 s of audio produces
     exactly 2 TranscriptTurns + 1 FinalResult.
     """
     _, port = server

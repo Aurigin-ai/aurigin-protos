@@ -6,7 +6,7 @@ Reads YAML scenarios at startup, validates them against
 `examples/scenarios/scenario.schema.json`, and replays the chosen
 scenario's timeline for every session. Clients select a scenario per
 call via the `x-scenario-id` request metadata header; missing/unknown
-ids fall back to `SCENARIO_DEFAULT`.
+ids fall back to `SIM_SCENARIO_DEFAULT`.
 
 Extracted from `examples/python/server.py` (which no longer exists) so
 the same simulator drives both the Python and TypeScript example clients
@@ -87,13 +87,13 @@ uv sync
 uv run deepfake-simulator-service
 ```
 
-Default port `50051`; override with `PORT=…`. Scenarios resolve to
+Default port `50051`; override with `GRPC_PORT=…`. Scenarios resolve to
 `../../scenarios` relative to the package, so running from the repo
 tree picks up the shared example scenarios without extra config.
 
 With `uv`, TLS is **on by default**: the committed self-signed pair in
-`examples/certs/` is picked up automatically. Set `TLS_CERT= TLS_KEY=`
-(empty) to serve plaintext. The startup line says which one you got
+`examples/certs/` is picked up automatically. Set `TLS_MODE=none`
+to serve plaintext. The startup line says which one you got
 (`transport=insecure …` or `transport=TLS …`).
 
 ## Run — behind a local orchestrator (platform-backend-services)
@@ -115,10 +115,10 @@ just sim-deepfake                              # scenario `default` (scheduled, 
 
 # or directly
 cd examples/simulator/deepfake
-PORT=50053 TLS_CERT= TLS_KEY= SCENARIO_DEFAULT=default uv run deepfake-simulator-service
+GRPC_PORT=50053 TLS_MODE=none SIM_SCENARIO_DEFAULT=default uv run deepfake-simulator-service
 ```
 
-The orchestrator never sends `x-scenario-id`, so `SCENARIO_DEFAULT`
+The orchestrator never sends `x-scenario-id`, so `SIM_SCENARIO_DEFAULT`
 decides the scenario for every call. On the orchestrator side, the
 `deepfake-backend` consumer must be enabled (`DEEPFAKE_BACKEND_ENABLED=true`
 in the platform's `.env`, or `enabled: true` in its `consumers.yaml`).
@@ -130,12 +130,19 @@ orchestrator boots.
 
 | Env | Default | Purpose |
 |---|---|---|
-| `PORT` | `50051` | gRPC listen port. |
-| `SCENARIOS_DIR` | `<repo>/examples/scenarios` (dev), `/scenarios` (Docker) | Directory of `*.yaml` scenarios. Each file must validate against `scenario.schema.json`. |
-| `SCENARIO_DEFAULT` | `default` | Fallback scenario when the client either omits `x-scenario-id` or names an unknown id. Must exist in `SCENARIOS_DIR`. |
-| `TLS_CERT` / `TLS_KEY` | `<repo>/examples/certs/server.{crt,key}` | Server TLS keypair. Both files present → TLS; otherwise insecure. Set them empty (`TLS_CERT= TLS_KEY=`) to force plaintext. |
-| `TLS_CLIENT_CA` | `<repo>/examples/certs/client.crt` | Client-cert trust anchor when `MTLS=1`. |
-| `MTLS` | (unset) | `1` / `true` / `yes` → require client cert chaining to `TLS_CLIENT_CA`. |
+| `GRPC_PORT` | `50051` | gRPC listen port. |
+| `SIM_SCENARIOS_DIR` | `<repo>/examples/scenarios` (dev), `/scenarios` (Docker) | Directory of `*.yaml` scenarios. Each file must validate against `scenario.schema.json`. |
+| `SIM_SCENARIO_DEFAULT` | `default` | Fallback scenario when the client either omits `x-scenario-id` or names an unknown id. Must exist in `SIM_SCENARIOS_DIR`. |
+| `MODEL_NAME` | `aurigin/fake_or_real` | `CreateSessionResponse.model_name` (aurigin-deepfake's setting). |
+| `MODEL_REVISION` | `sim` | `CreateSessionResponse.model_version` and `FinalResult.model_version`. |
+| `SIM_LOG_ANALYSES` | off | `1` logs one line per result. |
+| `TLS_MODE` | unset | `none` \| `tls` \| `mtls`, as in the real services. Unset: TLS when the example certs exist, else plaintext. |
+| `TLS_CERT` / `TLS_KEY` | `<repo>/examples/certs/server.{crt,key}` | Server keypair for `tls` / `mtls`; missing files stop the simulator at start-up. |
+| `TLS_CLIENT_CA` | `<repo>/examples/certs/client.crt` | CA that client certificates must chain to (`mtls`). |
+
+Names follow the real aurigin-deepfake wherever it has the setting;
+simulator-only settings start with `SIM_`. Scenario files keep their own
+fields (`backend_simulation.analysis_interval_ms`, …).
 
 ## Wire
 
@@ -148,11 +155,24 @@ Under `pacing: scheduled` the simulator only counts the audio for
 `FinalResult.total_audio_ms`; under `pacing: audio` the audio received
 drives the windows and their silence measurement (see "Timing" above).
 Either way the score comes from the scenario, not from analysing the
-voice. Supported codecs for `pacing: audio`: `S16LE`, `S16BE`, `S24LE`,
-`S32LE`, `F32LE`, `PCMU`, `PCMA` (legacy `AudioBuffer`: `S16LE`,
-`F32LE`); `OPUS` is rejected with `UNIMPLEMENTED`, like the real service.
-The audio format is fixed by the first frame; a later change aborts with
-`INVALID_ARGUMENT`.
+voice.
+
+Under `pacing: audio` the messages follow aurigin-deepfake:
+
+- **Session:** `CreateSessionResponse.session_id` is `pre-<32 hex>`. Audio
+  before `CreateSessionRequest` aborts with `FAILED_PRECONDITION` ("audio
+  received before CreateSessionRequest"); a stream that ends before it
+  gets a `FinalResult` with `overall_label: unknown` and no session.
+- **Codecs:** `S16LE`, `S16BE`, `S24LE`, `S32LE`, `F32LE`, `PCMU`, `PCMA`,
+  on `AudioFrame` and on the legacy `AudioBuffer.format`. Every frame is
+  decoded to 16 kHz mono first, so codec / rate / channel changes
+  mid-stream simply continue. `OPUS` → `UNIMPLEMENTED`; an unspecified
+  codec, rate 0 or channels 0 → `INVALID_ARGUMENT` (same messages).
+- **Results:** `confidence = |score − 0.5| × 2`; `silence_pct` is measured
+  per window, and 0 when the session turns the VAD off.
+- **FinalResult:** `overall_label` from the scored (non-silence, non-error)
+  windows, `silence_pct_mean` over all results, and `wall_ms` / `rtf` from
+  a simulated 40 ms of model time per scored window.
 
 Set `SIM_LOG_ANALYSES=1` to log one line per result (offset, duration,
 score, label, confidence, and `silence` under `pacing: audio`).

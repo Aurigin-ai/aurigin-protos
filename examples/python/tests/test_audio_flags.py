@@ -40,7 +40,7 @@ DEAD_TARGET = "localhost:1"
 
 
 def _env() -> dict[str, str]:
-    env = {**os.environ, "TLS_CA": "/dev/null"}
+    env = {**os.environ, "TLS_MODE": "none"}
     if GEN_PY.is_dir():
         env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(GEN_PY), env.get("PYTHONPATH", "")]))
     return env
@@ -127,7 +127,7 @@ _tsx = TS_DIR / "node_modules" / ".bin" / "tsx"
 def test_ts_session_client_rejects_bad_path(script, flag, message, tmp_path):
     result = subprocess.run(
         [str(_tsx), script, "--target", DEAD_TARGET, flag, str(tmp_path / "nope")],
-        cwd=TS_DIR, env={**os.environ, "TLS_CA": "/dev/null"}, capture_output=True, text=True, timeout=60, check=False,
+        cwd=TS_DIR, env={**os.environ, "TLS_MODE": "none"}, capture_output=True, text=True, timeout=60, check=False,
     )
     assert result.returncode != 0
     assert f"{flag} " in result.stderr and message in result.stderr, result.stderr

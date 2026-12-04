@@ -41,8 +41,8 @@ FROM python:${PYTHON_VERSION}-slim-bookworm AS runtime
 ENV PATH="/opt/venv/bin:$PATH" \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
-    PORT=50051 \
-    SCENARIOS_DIR=/scenarios
+    GRPC_PORT=50051 \
+    SIM_SCENARIOS_DIR=/scenarios
 
 RUN useradd --create-home --uid 10001 app
 
@@ -50,7 +50,7 @@ COPY --from=builder /opt/venv /opt/venv
 
 # Scenarios bake into the image at /scenarios so the container is
 # self-sufficient out of the box. Bind-mount a host directory over
-# /scenarios (or set SCENARIOS_DIR to another path) to override with
+# /scenarios (or set SIM_SCENARIOS_DIR to another path) to override with
 # custom scenarios at runtime.
 COPY --chown=app:app scenarios /scenarios
 
@@ -63,7 +63,7 @@ COPY --chown=app:app scenarios /scenarios
 #
 # Symlink /opt/venv/scenarios → /scenarios so that hardcoded path resolves
 # to the baked-in schema. Follow-up: fix SCHEMA_PATH to be env-driven
-# (relative to SCENARIOS_DIR) and drop this workaround.
+# (relative to SIM_SCENARIOS_DIR) and drop this workaround.
 RUN ln -s /scenarios /opt/venv/scenarios
 
 USER app

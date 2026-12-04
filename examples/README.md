@@ -24,8 +24,8 @@ real service answers, not what a model would decide.
 |---|---|---|---|
 | [`deepfake`](simulator/deepfake/) | aurigin-deepfake | `sim-deepfake [SCENARIO] [PORT]` → `:50053` | Scenario `pacing: audio`: one verdict per 5 s of audio received, windows over 80 % silence → `silence`. Default `pacing: scheduled`: on the scenario's wall-clock timeline. |
 | [`fingerprint`](simulator/fingerprint/) | aurigin-fingerprint | `sim-fingerprint [PORT]` → `:50052` | One deterministic embedding per 5 s of audio |
-| [`replay`](simulator/replay/) | aurigin-replay | `sim-replay [PORT]` → `:50054` | One random score per 3 s of audio; silence gate off unless `SILENCE_THRESHOLD_PCT` is set |
-| [`asr`](simulator/asr/) | aurigin-asr | `sim-asr` / `sim-asr-vad [PORT]` → `:50055` | `TURN_MODE=fixed`: a turn every 2 s of audio. `TURN_MODE=vad`: turns cut on pauses, like the real TurnCutter |
+| [`replay`](simulator/replay/) | aurigin-replay | `sim-replay [PORT]` → `:50054` | One score per 3 s of audio: random, or a `SIM_SCORE_PATTERN` preset (`replay`, `partial`, `borderline`, `flapping`, …); silence gate off unless `SILENCE_THRESHOLD_PCT` is set |
+| [`asr`](simulator/asr/) | aurigin-asr | `sim-asr` / `sim-asr-vad [PORT]` → `:50055` | `SIM_TURN_MODE=fixed`: a turn every 2 s of audio. `SIM_TURN_MODE=vad`: turns cut on pauses, like the real TurnCutter |
 | [`recording`](simulator/recording/) | PBS recorder-service | `sim-recording [PORT]` → `:50056` | Same messages, ids and URIs as the recorder; writes no file |
 | [`orchestrator`](simulator/orchestrator/) | PBS orchestrator, `client.v1` | `sim-orchestrator [PORT]` → `:50053` | `SIM_PACING=audio` (default): per-leg verdicts per 5 s of audio, consumer / recording notifications, `ACTION_FIRED` alerts, per-consumer final result. `SIM_PACING=wallclock`: historical canned verdicts |
 
@@ -43,10 +43,39 @@ with the real services' defaults:
 
 | | deepfake | fingerprint | replay | orchestrator (deepfake consumer) |
 |---|---|---|---|---|
-| Window | 5000 ms | 5000 ms (`WINDOW_MS`) | 3000 ms (`WINDOW_MS`) | 5000 ms (`SIM_WINDOW_MS`) |
-| Shortest tail analysed | 1000 ms | 1000 ms (`MIN_ANALYSIS_MS`) | 3000 ms (`MIN_ANALYSIS_MS`) | 1000 ms |
+| Window | 5 s | 5 s (`MODEL_WINDOW_SECONDS`) | 3 s (`ANALYSIS_INTERVAL_S`) | 5 s (`SIM_ANALYSIS_INTERVAL_S`) |
+| Shortest tail analysed | 1 s | 1 s (`MIN_ANALYSIS_DURATION_S`) | 3 s (`MIN_ANALYSIS_DURATION_S`) | 1 s (`SIM_MIN_ANALYSIS_DURATION_S`) |
 | Shorter tail | `drop` | `drop` (`TAIL_STRATEGY`) | `drop` (`TAIL_STRATEGY`) | dropped |
-| Silence gate | 80 % | none | off (`SILENCE_THRESHOLD_PCT`) | 80 % (`SIM_SILENCE_THRESHOLD_PCT`) |
+| Silence gate | 80 % | none | 80 % (`VAD_ENABLED`, `SILENCE_THRESHOLD_PCT`) | 80 % (`SIM_VAD_ENABLED`, `SIM_SILENCE_THRESHOLD_PCT`) |
+
+Deepfake's values come from the scenario (`backend_simulation`); the
+others are env vars. Every frame is decoded to 16 kHz mono first, like
+the real services, so a codec or rate change mid-stream continues.
+
+### Settings: named like the real services
+
+Each simulator reads the env var names of the service it stands in for —
+`GRPC_PORT`, `TLS_MODE` (`none` / `tls` / `mtls`) with `TLS_CERT` /
+`TLS_KEY` / `TLS_CLIENT_CA`, `ANALYSIS_INTERVAL_S`,
+`MIN_ANALYSIS_DURATION_S`, `TAIL_STRATEGY`, `VAD_ENABLED`,
+`SILENCE_THRESHOLD_PCT`, `DECISION_THRESHOLD`, `MODEL_NAME` /
+`MODEL_REVISION`, the asr turn rules, the recorder's `OUTPUT_DIR` /
+`TARGET_CODEC` / `TARGET_RATE` — in the real units (seconds where the
+service uses seconds), so a service's `.env` can start its simulator.
+Settings that only exist in a simulator start with `SIM_`
+(`SIM_SCENARIO_DEFAULT`, `SIM_SCORE_PATTERN`, `SIM_TURN_MODE`, `SIM_PACING`,
+`SIM_ALERT_*`, …). One difference: with `TLS_MODE` unset an analyser
+simulator serves TLS when the example certs exist (the real default is
+`none`); the `sim-*` recipes set `TLS_MODE=none`.
+
+### Messages: like the real services
+
+Session ids (`pre-…`, `fp-…`, `rep-…`, `call-…`), status codes (OPUS
+`UNIMPLEMENTED`; unspecified codec `INVALID_ARGUMENT`; audio before
+`CreateSessionRequest` `FAILED_PRECONDITION`), `FinalResult` fields
+(`wall_ms`, `rtf`, `silence_pct_mean`) and the orchestrator's merged
+`per_consumer` follow the real services; each simulator README lists the
+details and the few known differences.
 
 `TAIL_STRATEGY` takes the same values as aurigin-deepfake: `drop`,
 `extend` (tail folded into the last window), `recompute` (last window
@@ -68,11 +97,11 @@ cd examples/python
 # Analyzers, each in its own terminal
 just sim-deepfake audio_paced                # or audio_paced_spoofed / _fake_rising / _partial / _borderline / _flapping
 just sim-fingerprint
-just sim-replay
+just sim-replay                              # or SIM_SCORE_PATTERN=partial (replay, borderline, flapping, …)
 just sim-asr-vad
 
 # Or the client.v1 side: verdicts, notifications and an alert, no PBS needed
-SIM_ALERT_ON=spoofed,partially_spoofed SIM_ALERT_MATCHES=2 SIM_ALERT_OF_LAST=3 \
+SIM_ALERT_ON_RESULT=spoofed,partially_spoofed SIM_ALERT_TRIGGER_MATCHES=2 SIM_ALERT_TRIGGER_OF_LAST=3 \
   SIM_LABEL_PATTERN=bonafide,spoofed just sim-orchestrator
 uv run orchestrator-client --audio-file ../audio/your_call.wav   # demo token, plaintext on localhost:50053
 ```
@@ -128,7 +157,8 @@ just sync                                 # uv sync
 just sim-deepfake                         # deepfake simulator, plaintext :50053, scenario `default`
 just sim-deepfake fake_detected_rising_curve 50051   # pick scenario + port
 just sim-fingerprint                      # fingerprint simulator, plaintext :50052
-just sim-replay                           # replay simulator, plaintext :50054
+just sim-replay                           # replay simulator, plaintext :50054 (random scores)
+SIM_SCORE_PATTERN=partial just sim-replay     # replay: alternating genuine / replay windows
 just sim-deepfake audio_paced             # deepfake paced by audio received, like aurigin-deepfake
 just sim-asr                              # asr simulator, plaintext :50055 (a turn every 2 s)
 just sim-asr-vad                          # asr simulator cutting turns on pauses, like aurigin-asr
@@ -146,7 +176,7 @@ just scan-file-bench-no-vad --audio-file long.wav   # extreme + per-session VAD 
 just smoke                                # end-to-end pytest (spawns the simulator as a subprocess)
 ```
 
-The `sim-*` recipes start each simulator **in plaintext** (`TLS_CERT= TLS_KEY=` disable the TLS auto-detect), which is how a locally running orchestrator in `platform-backend-services` dials its consumers. Each takes the port as its last argument. `sim-deepfake` defaults to `:50053` because a local orchestrator holds `:50051` and points `DEEPFAKE_GRPC_URL` at `localhost:50053`. Simulator-specific settings are env vars, e.g. `WINDOW_MS=3000 just sim-fingerprint`; see each simulator's README. Point TLS clients (`just client`, `just phone-call`) at a TLS simulator, and plaintext ones (`just insecure-*`) at a `sim-*` one.
+The `sim-*` recipes start each simulator **in plaintext** (`TLS_MODE=none`), which is how a locally running orchestrator in `platform-backend-services` dials its consumers. Each takes the port as its last argument. `sim-deepfake` defaults to `:50053` because a local orchestrator holds `:50051` and points `DEEPFAKE_GRPC_URL` at `localhost:50053`. Simulator settings are env vars named like the real services, e.g. `ANALYSIS_INTERVAL_S=5 just sim-replay`; see each simulator's README. Point TLS clients (`just client`, `just phone-call`) at a TLS simulator, and plaintext ones (`just insecure-*`) at a `sim-*` one.
 
 ### For a downstream service
 
@@ -165,23 +195,28 @@ dependencies = [
 
 > **Aurigin engineers** consuming a pre-promotion version from the internal AWS CodeArtifact mirror: see [`infra/aws/`](../infra/aws/) for the index URL and the `uv` configuration pattern.
 
-Expected client output (against `deepfake-simulator-service` from `examples/simulator/deepfake/` running the `default` scenario, with no WAVs in `audio/`):
+Expected client output (`just sim-deepfake audio_paced_fake_rising`, then `TLS_MODE=none uv run client --target localhost:50053 --audio-file ../audio/fixtures/test_call_bonafide.wav`):
 
 ```
-=== silence (3 s @ 16 kHz) ===
-Session: sim-1a2b3c4d
-Analysis | offset=1000ms  | score=0.050 | label=bonafide
-Analysis | offset=2000ms  | score=0.050 | label=bonafide
-Analysis | offset=3000ms  | score=0.050 | label=bonafide
-FINAL    | total=3000ms   | score=0.050 | label=bonafide
+# transport=plaintext (TLS_MODE=none)
+
+=== test_call_bonafide.wav ===
+Session: pre-4f1ca8c3031b4522923f68ae93fb98f6
+Model:   aurigin/fake_or_real@sim
+Analysis | offset=0ms | duration=5000ms | score=0.100 | label=bonafide | confidence=0.80 | silence=41%
+Analysis | offset=5000ms | duration=5000ms | score=0.100 | label=bonafide | confidence=0.80 | silence=4%
+Analysis | offset=10000ms | duration=5000ms | score=0.920 | label=spoofed | confidence=0.84 | silence=7%
+Analysis | offset=15000ms | duration=5000ms | score=0.920 | label=spoofed | confidence=0.84 | silence=6%
+Analysis | offset=20000ms | duration=3999ms | score=0.920 | label=spoofed | confidence=0.84 | silence=52%
+FINAL    | total=23999ms | score=0.592 | label=partially_spoofed | analyses=5 | silence_mean=22% | wall=200ms | rtf=0.008
 ```
 
-The session id is generated per session (`sim-<8 hex>`) and the cadence comes from the loaded scenario (1 s by default). Pass `--scenario-id <id>` to `phone-call` to load a different scenario from `examples/scenarios/`.
+The session id has aurigin-deepfake's shape (`pre-<32 hex>`); `silence` is each window's measured silence, and the final line carries the session's `silence_pct_mean`, `wall_ms` and `rtf`. Results come from the loaded scenario. Pass `--scenario-id <id>` to `phone-call` to load a different scenario from `examples/scenarios/`.
 
 To run against real audio (real ML server required, e.g. backend-app's gRPC service), drop one or more `.wav` files into `examples/audio/` and re-run the client. Both 16-bit PCM (`S16LE`) and 32-bit IEEE-float (`F32LE`) WAVs are accepted, at any sample rate and channel count — the client reads the format tag from the RIFF header and stamps the outgoing message's codec accordingly (`AudioFrame.codec` on the new 0.3.0 wire, or legacy `AudioBuffer.format` on the deprecated 0.2.x path — see [Wire messages](#wire-messages--audioframe-new-in-030-and-audiobuffer-deprecated) below). It opens one session per file. The `audio/` dir is gitignored.
 
 Files:
-- `simulator/deepfake/` — **canonical scenario-driven simulator**, extracted here so both Python and TypeScript clients drive the same reference implementation. Packaged as `aurigin-deepfake-simulator-service` with a Dockerfile + docker-compose. Loads YAML scenarios from `examples/scenarios/` at startup, picks one per session via the `x-scenario-id` request-metadata header, emits AnalysisResults from the scenario's confidence curve + events, optionally injects gRPC-level faults. Listens on `[::]:50051`. Env vars: `PORT`, `SCENARIOS_DIR`, `SCENARIO_DEFAULT`. See its own README for `uv run deepfake-simulator-service` and `docker compose up --build`.
+- `simulator/deepfake/` — **canonical scenario-driven simulator**, extracted here so both Python and TypeScript clients drive the same reference implementation. Packaged as `aurigin-deepfake-simulator-service` with a Dockerfile + docker-compose. Loads YAML scenarios from `examples/scenarios/` at startup, picks one per session via the `x-scenario-id` request-metadata header, emits AnalysisResults from the scenario's confidence curve + events, optionally injects gRPC-level faults. Listens on `[::]:50051`. Env vars: `PORT`, `SIM_SCENARIOS_DIR`, `SIM_SCENARIO_DEFAULT`. See its own README for `uv run deepfake-simulator-service` and `docker compose up --build`.
 - `python/client.py` — streams every `.wav` in `examples/audio/` (one session per file), or the ones picked with `--audio-file` / `--audio-dir` (see [Choosing the audio](#choosing-the-audio---audio-file----audio-dir)). Falls back to 6 × 500 ms of silence when the dir is empty. Pass `--target HOST:PORT` to point at a non-default server (default `localhost:50051`). Pass `--csv PATH` to additionally write per-chunk results to a CSV — see [CSV export](#csv-export) below.
 - `python/phone_call.py` — **minimal worked example** of the FreeSWITCH-fork integration pattern. Single live call: open bidi → real-time-paced sender + concurrent receiver → close. Heavily commented at the send loop because that's exactly the line that becomes `for await frame in fork_socket: ...` in a real `mod_audio_fork` / Twilio Media Stream / SIPREC integration.
 - `python/phone_call_burst.py` — the **recommended multi-call architecture**: one long-lived gRPC channel multiplexing N concurrent bidi streams (vs N separate channels). Same per-call building blocks (imported from `phone_call.py`), plus `--concurrency N` / `--stagger-ms` / per-stream `call-NN` labels / graceful shutdown across all streams / summary aggregation. Use it to find the connection-count knee on a real backend or to capture per-chunk results across many concurrent sessions (`--csv PATH`).
@@ -240,14 +275,14 @@ uv run phone-call --duration 30 --scenario-id fake_detected_rising_curve
 Sample output:
 
 ```
-📞 Calling localhost:50051 | source=your_call.wav (4.16s @ 24000Hz/1ch S16LE) | duration=12.0s | frame=100ms | transport=TLS (self-signed, examples/certs/)
+📞 Calling localhost:50053 | source=test_call_10s_tail.wav (10.00s @ 16000Hz/1ch S16LE) | duration=10.0s | frame=100ms | scenario=audio_paced_fake_rising | transport=plaintext (TLS_MODE=none)
 ──────────────────────────────────────────────────────────────────────
-📞 Session: 538a241b-ebdf-4e9a-83a2-259352bd0b01
-   Analysis @   0.00s | score=0.945 | label=spoofed            | confidence=1.00
-   Analysis @   5.00s | score=0.240 | label=bonafide           | confidence=1.00
-   Analysis @  10.00s | score=0.622 | label=partially_spoofed  | confidence=1.00
+📞 Session: pre-0d6c8e5f1a2b4c3d9e8f7a6b5c4d3e2f
+🧠 Model: aurigin/fake_or_real@sim
+   Analysis @   0.00s | score=0.100 | label=bonafide           | confidence=0.80 | silence= 10%
+   Analysis @   5.00s | score=0.100 | label=bonafide           | confidence=0.80 | silence= 20%
 ──────────────────────────────────────────────────────────────────────
-☎️  Call ended | total=12.01s | score=0.532 | label=partially_spoofed | analyses=3
+☎️  Call ended | total=10.00s | score=0.100 | label=bonafide | analyses=2 | silence_mean=15% | wall=80ms | rtf=0.008
 ```
 
 ### Phone-call burst: N concurrent calls (recommended multi-call architecture)
@@ -482,7 +517,7 @@ npm run call -- fake_detected_rising_curve --duration 30   # override duration
 npm run burst -- --concurrency 5 --scenario-id fake_detected_rising_curve              # 5 simultaneous calls
 npm run burst -- --concurrency 5 --scenario-id fake_detected_rising_curve --stagger-ms 500   # 5, 500ms apart
 npm run tls                            # regenerate the committed self-signed certs (server + client)
-MTLS=1 npm run call -- default         # client presents its cert, transport=mTLS
+TLS_MODE=mtls npm run call -- default         # client presents its cert, transport=mTLS
 npm test                               # end-to-end smoke test (spawns the Python simulator as a subprocess)
 ```
 
@@ -529,7 +564,7 @@ compose. Deterministic embeddings from `sha256(payload[:64])` so the
 same input produces the same 768-d unit vector on any machine
 (smoke-test-friendly). No scenarios, no fault injection — see that
 directory's README for the rationale and env-var reference
-(`PORT`, `WINDOW_MS`, `EMBEDDING_DIM`).
+(`GRPC_PORT`, `MODEL_WINDOW_SECONDS`, `SIM_EMBEDDING_DIM`).
 
 ```bash
 # Terminal 1 — start the simulator
@@ -540,7 +575,7 @@ uv run fingerprint-simulator-service                 # :50051
 docker compose up --build                            # same, containerised
 
 # Run alongside the deepfake simulator on a different port:
-PORT=50052 uv run fingerprint-simulator-service      # :50052
+GRPC_PORT=50052 uv run fingerprint-simulator-service      # :50052
 ```
 
 ### Python client
@@ -558,10 +593,10 @@ just mtls-fingerprint-client                         # with client cert
 Sample output (silence fallback):
 
 ```
-# transport=TLS (self-signed, examples/certs/)
+# transport=TLS (TLS_MODE=tls, CA …/examples/certs/server.crt)
 
 === silence (5 s @ 16 kHz) ===
-Session: sim-a1b2c3d4
+Session: fp-a1b2c3d4e5f647a8b9c0d1e2f3a4b5c6
 Embedding | offset=0ms | duration=5000ms | code=3e7f9c1a2b4d5e6f | dim=768 | head=8e3f22c19d4a7b0e
 FINAL     | total=5000ms | embeddings=1
 ```
@@ -573,7 +608,7 @@ cd examples/typescript
 npm install                                          # if not already done
 npm run fingerprint-client                           # → localhost:50051 (TLS auto)
 npm run fingerprint-client -- --target localhost:50052
-MTLS=1 npm run fingerprint-client                    # with client cert
+TLS_MODE=mtls npm run fingerprint-client                    # with client cert
 ```
 
 Same `EmbeddingResult` shape as the Python client. The generated TS
@@ -808,18 +843,18 @@ The example ships with four self-signed ECDSA P-256 files committed under [`cert
 | File | Used when | Purpose |
 |---|---|---|
 | `server.crt` + `server.key` | always (TLS-by-default) | Server's keypair. SANs cover `localhost`, `127.0.0.1`, `::1`. Doubles as the CA that clients trust. |
-| `client.crt` + `client.key` | only when `MTLS=1` | Client's keypair. Doubles as the CA the server verifies presented client certs against. |
+| `client.crt` + `client.key` | only for mTLS (`TLS_MODE=mtls`) | Client's keypair. Doubles as the CA the server verifies presented client certs against. |
 
-Both the Python and TypeScript servers + clients auto-detect these files. The transport mode shows in the startup header line:
+Simulators (with `TLS_MODE` unset) and clients auto-detect these files. The transport mode shows in the startup header line:
 
 ```
 # default (no env var) — plain TLS
-DeepfakeDetection simulator listening on :50051 | ... | transport=TLS (self-signed, examples/certs/)
-📞 Calling localhost:50051 | ... | transport=TLS (self-signed, examples/certs/)
+DeepfakeDetection simulator listening on :50051 | ... | tls_mode=tls (TLS)
+📞 Calling localhost:50051 | ... | transport=TLS (TLS_MODE=tls, CA …/examples/certs/server.crt)
 
-# with MTLS=1 on both sides
-DeepfakeDetection simulator listening on :50051 | ... | transport=mTLS (self-signed, examples/certs/)
-📞 Calling localhost:50051 | ... | transport=mTLS (self-signed, examples/certs/)
+# TLS_MODE=mtls on both sides
+DeepfakeDetection simulator listening on :50051 | ... | tls_mode=mtls (mTLS)
+📞 Calling localhost:50051 | ... | transport=mTLS (TLS_MODE=mtls, CA …/examples/certs/server.crt)
 ```
 
 > **All four committed keys are public — DO NOT USE IN PRODUCTION.** They exist so the example is TLS-by-default with zero setup. See [`certs/README.md`](certs/README.md) for the trust model when shipping anything real (Let's Encrypt, internal CA, edge termination).
@@ -842,35 +877,37 @@ cd examples/typescript
 npm run call -- default                # transport=TLS
 ```
 
-### mTLS (opt-in via `MTLS=1`)
+### mTLS (opt-in)
 
-Set `MTLS=1` on the **server** and the **client** process. Asymmetric configuration fails fast:
+Set `TLS_MODE=mtls` (the real services' setting) on the **simulator** and
+the **client** — the same variable on both sides. Asymmetric
+configuration fails fast:
 
-| Server `MTLS` | Client `MTLS` | Outcome |
+| Simulator `TLS_MODE` | Client `TLS_MODE` | Outcome |
 |---|---|---|
-| unset / 0 | unset / 0 | plain TLS — handshake succeeds, no client cert verified |
-| **1** | unset / 0 | client gets `UNAVAILABLE` — server demands a cert the client doesn't present |
-| unset / 0 | **1** | plain TLS — client sends a cert, server ignores it |
-| **1** | **1** | mTLS — both sides verify each other |
+| unset / `tls` | unset / `tls` | plain TLS — handshake succeeds, no client cert verified |
+| **`mtls`** | unset / `tls` | client gets `UNAVAILABLE` — server demands a cert the client doesn't present |
+| unset / `tls` | **`mtls`** | plain TLS — client sends a cert, server ignores it |
+| **`mtls`** | **`mtls`** | mTLS — both sides verify each other |
 
 ```bash
 # Simulator (Python — canonical)
 cd examples/simulator/deepfake
-MTLS=1 uv run deepfake-simulator-service   # transport=mTLS
+TLS_MODE=mtls uv run deepfake-simulator-service   # tls_mode=mtls
 
 # Python client
 cd examples/python
-MTLS=1 just call default               # transport=mTLS
-MTLS=1 just burst 5 default            # 5 mTLS streams, all over the same channel
+TLS_MODE=mtls just call default               # transport=mTLS
+TLS_MODE=mtls just burst 5 default            # 5 mTLS streams, all over the same channel
 
 # TypeScript client
 cd examples/typescript
-MTLS=1 npm run call -- default         # transport=mTLS
+TLS_MODE=mtls npm run call -- default         # transport=mTLS
 ```
 
 Both languages also expose dedicated `mtls-*` wrappers as `just mtls-server`, `just mtls-call ID`, `just mtls-burst N ID` and `npm run mtls-server` / `npm run mtls-call -- ID` / `npm run mtls-burst -- --concurrency N --scenario-id ID`.
 
-If `MTLS=1` is set but `client.{crt,key}` are missing (e.g. you deleted them), both sides fall back to plain TLS and the transport label calls it out: `transport=TLS (...) — MTLS=1 but client.{crt,key} missing, falling back`.
+With `TLS_MODE=mtls`, a missing `client.{crt,key}` (client) or `client.crt` (simulator) stops that process at start-up with a message naming the file — no silent fallback, like the real services.
 
 ### Regenerating
 
@@ -893,13 +930,13 @@ rm examples/certs/server.{crt,key}                       # permanent — remove 
 
 # One-shot override (simulator)
 cd examples/simulator/deepfake
-TLS_CERT=/dev/null TLS_KEY=/dev/null uv run deepfake-simulator-service
+TLS_MODE=none uv run deepfake-simulator-service
 
 # One-shot override (client / phone-call — Python or TypeScript)
-TLS_CA=/dev/null just client
+TLS_MODE=none just client
 ```
 
-The server side reads `TLS_CERT` + `TLS_KEY` (TLS) and `TLS_CLIENT_CA` (mTLS). The client side reads `TLS_CA` (TLS) and `TLS_CLIENT_CERT` / `TLS_CLIENT_KEY` (mTLS). Pointing any of them at a non-existent path takes the insecure branch.
+The simulators read `TLS_MODE` plus `TLS_CERT` / `TLS_KEY` (TLS) and `TLS_CLIENT_CA` (mTLS), like the real services. The clients read the same `TLS_MODE` plus `TLS_CA` (TLS) and `TLS_CLIENT_CERT` / `TLS_CLIENT_KEY` (mTLS); with `TLS_MODE` unset a client uses TLS when the `TLS_CA` file exists.
 
 ### Using a real cert
 
@@ -917,24 +954,24 @@ canonical service.
 
 | Var | Default | Purpose |
 |---|---|---|
-| `PORT` | `50051` | gRPC listen port. |
-| `SCENARIOS_DIR` | `<repo>/examples/scenarios` | Directory the server walks at startup. Every `*.yaml` under it (recursive) is loaded and validated against `scenario.schema.json`. Duplicate `scenario.id` is a startup error. |
-| `SCENARIO_DEFAULT` | `default` | Scenario id used when the client doesn't send `x-scenario-id` or sends an unknown id. Must match one of the loaded scenarios or the server exits at startup. |
+| `GRPC_PORT` | `50051` | gRPC listen port. |
+| `SIM_SCENARIOS_DIR` | `<repo>/examples/scenarios` | Directory the server walks at startup. Every `*.yaml` under it (recursive) is loaded and validated against `scenario.schema.json`. Duplicate `scenario.id` is a startup error. |
+| `SIM_SCENARIO_DEFAULT` | `default` | Scenario id used when the client doesn't send `x-scenario-id` or sends an unknown id. Must match one of the loaded scenarios or the server exits at startup. |
 
 Example — point the simulator at a custom directory on a non-default port:
 
 ```bash
 cd examples/simulator/deepfake
-PORT=50061 SCENARIOS_DIR=$HOME/my-scenarios uv run deepfake-simulator-service
+GRPC_PORT=50061 SIM_SCENARIOS_DIR=$HOME/my-scenarios uv run deepfake-simulator-service
 
 # Or via docker-compose (same env vars work — either export them or
 # add them to the `environment:` block in docker-compose.yml):
-PORT=50061 SCENARIOS_DIR=/scenarios docker compose up --build
+GRPC_PORT=50061 SIM_SCENARIOS_DIR=/scenarios docker compose up --build
 ```
 
 ### Selecting a scenario per session
 
-Clients pick a scenario by setting the `x-scenario-id` gRPC request-metadata header. Unknown or missing ids fall back to `SCENARIO_DEFAULT`. The selection happens at session creation, so every `CreateSessionRequest` can hit a different scenario on the same server.
+Clients pick a scenario by setting the `x-scenario-id` gRPC request-metadata header. Unknown or missing ids fall back to `SIM_SCENARIO_DEFAULT`. The selection happens at session creation, so every `CreateSessionRequest` can hit a different scenario on the same server.
 
 Python:
 ```python
@@ -957,8 +994,8 @@ Both implementations write structured per-session logs to **stderr** so process 
 
 ```
 [incoming] peer=ipv6:[::1]:64813 | scenario=fake_detected_rising_curve
-[sim-1ab652ba] start | scenario=fake_detected_rising_curve | duration_target=30000ms | seed=42
-[sim-1ab652ba] end   | total=30000ms | analyses=29 | score=0.945 | label=spoofed
+[pre-1ab652ba9c0d4e8f8a7b6c5d4e3f2a1b] start | scenario=fake_detected_rising_curve | duration_target=30000ms | seed=42
+[pre-1ab652ba9c0d4e8f8a7b6c5d4e3f2a1b] end   | total=30000ms | analyses=29 | score=0.945 | label=spoofed
 ```
 
 | Line | Emitted | What it tells you |
@@ -999,7 +1036,7 @@ Drop-in YAML files under `examples/scenarios/`. Names match the `scenario.id` fi
 
 ### Writing a custom scenario
 
-1. Drop a `*.yaml` file anywhere under `SCENARIOS_DIR`. Subdirectories are walked recursively.
+1. Drop a `*.yaml` file anywhere under `SIM_SCENARIOS_DIR`. Subdirectories are walked recursively.
 2. Validate against [`scenarios/scenario.schema.json`](scenarios/scenario.schema.json) (Draft 2020-12). The server runs the same validation at startup and refuses to start on any failure.
 3. Pick a unique `scenario.id` matching `^[a-z0-9][a-z0-9_-]*$`. Duplicates across files are a startup error.
 

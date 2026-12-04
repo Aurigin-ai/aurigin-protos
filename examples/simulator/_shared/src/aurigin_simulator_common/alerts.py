@@ -2,7 +2,22 @@
 
 In platform-backend-services the orchestrator can turn verdicts into an
 ``alert``: a ``Notification`` of type ``NOTIFICATION_TYPE_ACTION_FIRED``
-on the SDK's ``AudioVerification.Stream``. The rule fires when at least
+on the SDK's ``AudioVerification.Stream``. Same fields as an ``actions[]``
+entry with ``type: alert`` in the orchestrator's ``consumers.yaml``::
+
+    - name: deepfake-alert            # name
+      type: alert
+      on_result: [spoofed]            # on_result
+      on_source: [macos]              # on_source   (optional; empty = any)
+      on_ingress: [aurigin_client]    # on_ingress  (optional; empty = any)
+      trigger: {min_confidence: 0.6, matches: 2, of_last: 3}
+      cooldown_s: 10
+      message: "Voice may be synthetic"
+
+``on_source`` / ``on_ingress`` decide whether the rule applies to a call at
+all (client.v1 calls: source from the session's ``platform`` attribute —
+``macos`` / ``windows`` / ``ios`` / ``android``, else ``aurigin_client`` —
+and ingress ``aurigin_client``). The rule then fires when at least
 ``matches`` of the last ``of_last`` counted verdicts on the same leg are
 *hits*:
 
@@ -36,6 +51,8 @@ NOT_COUNTED = frozenset({"silence", "error", "unknown"})
 class AlertRule:
     on_result: frozenset[str]
     name: str = "alert"
+    on_source: frozenset[str] = frozenset()
+    on_ingress: frozenset[str] = frozenset()
     message: str = ""
     min_confidence: float | None = None
     matches: int = 1
@@ -55,9 +72,26 @@ class AlertRule:
             raise ValueError("cooldown_s must be >= 0")
 
     @classmethod
-    def of(cls, on_result: Iterable[str] | str, **kwargs) -> AlertRule:
-        labels = [on_result] if isinstance(on_result, str) else list(on_result)
-        return cls(on_result=frozenset(s.strip().lower() for s in labels if s.strip()), **kwargs)
+    def of(
+        cls,
+        on_result: Iterable[str] | str,
+        *,
+        on_source: Iterable[str] | str = (),
+        on_ingress: Iterable[str] | str = (),
+        **kwargs,
+    ) -> AlertRule:
+        return cls(
+            on_result=_labels(on_result),
+            on_source=_labels(on_source),
+            on_ingress=_labels(on_ingress),
+            **kwargs,
+        )
+
+    def applies(self, source: str, ingress_path: str) -> bool:
+        """Whether the rule is active for a call from `source` / `ingress_path`."""
+        if self.on_source and source not in self.on_source:
+            return False
+        return not self.on_ingress or ingress_path in self.on_ingress
 
     def is_hit(self, result: str, confidence: float | None) -> bool:
         if result not in self.on_result:
@@ -65,6 +99,11 @@ class AlertRule:
         if self.min_confidence is None:
             return True
         return confidence is not None and confidence >= self.min_confidence
+
+
+def _labels(values: Iterable[str] | str) -> frozenset[str]:
+    items = values.split(",") if isinstance(values, str) else list(values)
+    return frozenset(v.strip().lower() for v in items if v.strip())
 
 
 class AlertWindow:

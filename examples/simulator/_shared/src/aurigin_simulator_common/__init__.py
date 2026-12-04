@@ -14,6 +14,8 @@ the real services live in one place:
   pre-roll), mirroring aurigin-core's ``TurnCutter`` used by aurigin-asr.
 - :mod:`.alerts`   — M-of-N alert rule with confidence threshold and
   cooldown, mirroring the orchestrator's ``alert`` action rule.
+- :mod:`.server_env` — GRPC_PORT / TLS_MODE / TLS_* and typed env readers,
+  named like the real (aurigin-core) services.
 
 Standard library only.
 """
@@ -21,10 +23,23 @@ Standard library only.
 from .alerts import AlertRule, AlertWindow
 from .codecs import (
     BYTES_PER_SAMPLE,
+    CodecUnimplementedError,
     bytes_for_ms,
     bytes_per_sample,
     decode_mono,
     duration_ms,
+    to_pcm16_mono,
+    validate_frame,
+)
+from .server_env import (
+    ServerTLS,
+    env_bool,
+    env_float,
+    env_int,
+    env_str,
+    grpc_port,
+    grpc_server_credentials,
+    server_tls,
 )
 from .silence import silence_pct
 from .turns import Turn, TurnSegmenter
@@ -35,6 +50,8 @@ __all__ = [
     "AlertRule",
     "AlertWindow",
     "AudioWindower",
+    "CodecUnimplementedError",
+    "ServerTLS",
     "TailStrategy",
     "Turn",
     "TurnSegmenter",
@@ -43,5 +60,14 @@ __all__ = [
     "bytes_per_sample",
     "decode_mono",
     "duration_ms",
+    "env_bool",
+    "env_float",
+    "env_int",
+    "env_str",
+    "grpc_port",
+    "grpc_server_credentials",
+    "server_tls",
     "silence_pct",
+    "to_pcm16_mono",
+    "validate_frame",
 ]

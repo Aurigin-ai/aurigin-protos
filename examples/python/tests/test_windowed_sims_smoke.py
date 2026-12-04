@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import math
 import os
+import re
 import socket
 import struct
 import subprocess
@@ -52,14 +53,14 @@ def _free_port() -> int:
         return s.getsockname()[1]
 
 
-def _spawn(module: str, src: Path):
+def _spawn(module: str, src: Path, **extra_env: str):
     port = _free_port()
     env = {
         **os.environ,
-        "PORT": str(port),
-        "TLS_CERT": "",
-        "TLS_KEY": "",
+        "GRPC_PORT": str(port),
+        "TLS_MODE": "none",
         "PYTHONPATH": os.pathsep.join([str(GEN_PY), str(src), str(SHARED_SRC), os.environ.get("PYTHONPATH", "")]),
+        **extra_env,
     }
     proc = subprocess.Popen(
         [sys.executable, "-m", module], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
@@ -183,10 +184,56 @@ def test_replay_session_min_and_extend_overrides(replay):
     assert _shape(results) == [(0, 3000), (3000, 4500)]
 
 
-def test_replay_vad_off_by_default_scores_silence(replay):
-    results, _ = _replay(replay, _silence(6000))
-    assert [r.label_raw for r in results if r.label_raw == "silence"] == []
-    assert all(r.silence_pct == 100.0 for r in results)
+def test_replay_vad_on_by_default_like_the_real_service(replay):
+    """aurigin-replay ships VAD_ENABLED=true / SILENCE_THRESHOLD_PCT=80."""
+    results, final = _replay(replay, _silence(6000))
+    assert [(r.label_raw, r.label, r.silence_pct) for r in results] == [
+        ("silence", rp_pb.REPLAY_LABEL_UNSPECIFIED, 100.0),
+        ("silence", rp_pb.REPLAY_LABEL_UNSPECIFIED, 100.0),
+    ]
+    # Only silence: excluded from the aggregate → "silence", counted in analysis_count.
+    assert (final.overall_label_raw, final.analysis_count, final.silence_pct_mean) == ("silence", 2, 100.0)
+
+
+def test_replay_vad_off_scores_silence_and_reports_zero():
+    proc, target = _spawn("replay_simulator_service", REPLAY_SRC, VAD_ENABLED="false")
+    try:
+        results, _ = _replay(target, _silence(6000))
+    finally:
+        _stop(proc)
+    assert {r.label_raw for r in results} <= {"genuine", "replay"}
+    assert all(r.silence_pct == 0.0 for r in results)  # VAD off: not measured
+
+
+def test_replay_session_and_final_fields(replay):
+    with grpc.insecure_channel(replay) as channel:
+        stub = rp_grpc.ReplayDetectionStub(channel)
+        responses = list(
+            stub.DetectReplay(
+                iter([rp_pb.DetectReplayRequest(create_session_request=rp_pb.CreateSessionRequest())]
+                     + [rp_pb.DetectReplayRequest(audio_frame=f) for f in _frames(_tone(6000))]),
+                timeout=30,
+            )
+        )
+    create = responses[0].create_session_response
+    assert re.fullmatch(r"rep-[0-9a-f]{32}", create.session_id)
+    assert (create.model_name, create.model_version) == ("aurigin/replay_detector", "sim")
+    final = responses[-1].final_result
+    assert final.wall_ms == 50 and final.rtf == pytest.approx(50 / 6000)
+    assert final.overall_label_raw in ("genuine", "replay")
+
+
+def test_replay_empty_stream_is_unknown(replay):
+    _, final = _replay(replay, b"")
+    assert (final.overall_label_raw, final.analysis_count) == ("unknown", 0)
+
+
+def test_replay_audio_before_create_session_is_failed_precondition(replay):
+    with grpc.insecure_channel(replay) as channel:
+        stub = rp_grpc.ReplayDetectionStub(channel)
+        with pytest.raises(grpc.RpcError) as exc:
+            list(stub.DetectReplay(iter([rp_pb.DetectReplayRequest(audio_frame=next(iter(_frames(_tone(100)))))]), timeout=10))
+    assert exc.value.code() == grpc.StatusCode.FAILED_PRECONDITION
 
 
 def test_replay_vad_on_gates_silence(replay):
@@ -195,3 +242,48 @@ def test_replay_vad_on_gates_silence(replay):
     assert [r.label_raw for r in results][1] == "silence"
     assert results[1].label == rp_pb.REPLAY_LABEL_UNSPECIFIED and results[1].confidence == pytest.approx(1.0)
     assert final.analysis_count == 2
+
+
+# ─── replay SIM_SCORE_PATTERN ────────────────────────────────────────────────
+
+_G, _R = "genuine", "replay"
+REPLAY_SRC = REPO_ROOT / "examples" / "simulator" / "replay" / "src"
+
+
+@pytest.mark.parametrize(
+    ("pattern", "labels", "scores"),
+    [
+        ("genuine", [_G] * 4, [0.10] * 4),
+        ("replay", [_R] * 4, [0.92] * 4),
+        ("partial", [_G, _R, _G, _R], [0.10, 0.92, 0.10, 0.92]),
+        ("borderline", [_R, _G, _R, _G], [0.55, 0.45, 0.52, 0.48]),
+        ("flapping", [_R, _R, _G, _G], [0.92, 0.92, 0.10, 0.10]),
+        ("0.2,0.8,0.6", [_G, _R, _R, _G], [0.2, 0.8, 0.6, 0.2]),  # custom list, cycled
+    ],
+)
+def test_replay_score_pattern(pattern, labels, scores):
+    proc, target = _spawn("replay_simulator_service", REPLAY_SRC, SIM_SCORE_PATTERN=pattern)
+    try:
+        results, final = _replay(target, _tone(12000))  # four 3 s windows
+    finally:
+        _stop(proc)
+    assert [r.label_raw for r in results] == labels
+    assert [r.score for r in results] == pytest.approx(scores, abs=1e-6)
+    assert [r.confidence for r in results] == pytest.approx([min(1.0, abs(v - 0.5) * 2) for v in scores], abs=1e-5)
+    # aurigin-replay's aggregate: any replay window → replay
+    assert final.overall_label_raw == (_R if _R in labels else _G)
+
+
+@pytest.mark.parametrize("pattern", ["bogus", "0.5,1.5"])
+def test_replay_bad_score_pattern_fails_at_startup(pattern):
+    env = {
+        **os.environ,
+        "SIM_SCORE_PATTERN": pattern,
+        "TLS_MODE": "none",
+        "PYTHONPATH": os.pathsep.join([str(GEN_PY), str(REPLAY_SRC), str(SHARED_SRC), os.environ.get("PYTHONPATH", "")]),
+    }
+    result = subprocess.run(
+        [sys.executable, "-m", "replay_simulator_service"], env=env, capture_output=True, text=True, timeout=30, check=False
+    )
+    assert result.returncode != 0
+    assert "SIM_SCORE_PATTERN" in result.stderr

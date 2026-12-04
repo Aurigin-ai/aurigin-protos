@@ -89,3 +89,11 @@ def test_cooldown_is_per_call_across_legs():
 def test_invalid_rules(kw):
     with pytest.raises(ValueError):
         _window(**kw)
+
+
+def test_on_source_and_on_ingress_filter_calls():
+    rule = AlertRule.of("spoofed", on_source="macos,windows", on_ingress=["aurigin_client"])
+    assert rule.applies("macos", "aurigin_client")
+    assert not rule.applies("ios", "aurigin_client")
+    assert not rule.applies("macos", "freeswitch")
+    assert AlertRule.of("spoofed").applies("anything", "anywhere")  # empty = any

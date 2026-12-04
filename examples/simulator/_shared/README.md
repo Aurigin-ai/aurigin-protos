@@ -9,11 +9,12 @@ simulators themselves.
 
 | Module | What it does | Mirrors |
 |---|---|---|
-| `codecs` | One bytes-per-sample table for `aurigin.media.v1.AudioCodec`, payload ↔ duration conversions, decoding to mono floats (S16LE/BE, S24LE, S32LE, F32LE, μ-law, A-law; OPUS unsupported). | The real services' codec support |
+| `codecs` | One bytes-per-sample table for `aurigin.media.v1.AudioCodec`, payload ↔ duration conversions, decoding to mono floats (S16LE/BE, S24LE, S32LE, F32LE, μ-law, A-law; OPUS unsupported), frame validation and 16 kHz mono resampling. | The real services' codec support + decode step |
 | `windower` | `AudioWindower`: fixed analysis windows produced as audio arrives, plus end-of-stream tail handling. | aurigin-deepfake's main loop + `_flush_tail` (also used by aurigin-fingerprint and aurigin-replay) |
 | `silence` | `silence_pct()`: percentage of 20 ms frames below an energy floor (−50 dBFS). | The Silero VAD gate's `silence_pct` (by energy, not a model) |
 | `turns` | `TurnSegmenter`: speech turns by pause / max length / min speech / pre-roll. | aurigin-core `TurnCutter`, as used by aurigin-asr |
-| `alerts` | `AlertRule` + `AlertWindow`: M-of-N alert with min confidence, per-leg windows and a cooldown. | The orchestrator's `alert` action rule (platform-backend-services) |
+| `alerts` | `AlertRule` + `AlertWindow`: alert with `on_source` / `on_ingress` filters, M-of-N trigger with min confidence, per-leg windows and a cooldown. | The orchestrator's `alert` action rule (platform-backend-services) |
+| `server_env` | `GRPC_PORT`, `TLS_MODE` / `TLS_*` and typed env readers. | aurigin-core's server settings |
 
 ## Pacing: audio, not the clock
 
@@ -21,6 +22,17 @@ The real analysers only produce a result once they have received a full
 window of audio. `AudioWindower.feed()` returns a window exactly when
 another `window_ms` of audio has arrived; offsets and durations are in
 milliseconds of audio received. No audio, no windows.
+
+`AudioWindower(…, resample_to=16000)` decodes every frame to 16 kHz mono
+S16LE first (`to_pcm16_mono()`), like the real services' decode →
+downmix → resample step: codec / rate / channel changes mid-stream then
+continue on one timeline. Without it the first frame pins the format and
+a change raises.
+
+Frames are validated like aurigin-core's decoder (`validate_frame()`, same
+messages): OPUS raises `CodecUnimplementedError` (→ `UNIMPLEMENTED`), an
+unspecified codec, rate 0 or channels 0 a plain `ValueError`
+(→ `INVALID_ARGUMENT`).
 
 ## Tail strategies
 
@@ -71,19 +83,37 @@ turn by the same rules.
 
 ## Alert rule (`AlertWindow`)
 
+Same fields as an `actions[]` entry with `type: alert` in the
+orchestrator's consumers.yaml (`trigger.*` flattened):
+
 ```python
 rule = AlertRule.of(["spoofed", "partially_spoofed"], name="deepfake-warning",
+                    on_source=["macos"], on_ingress=["aurigin_client"],
                     min_confidence=0.6, matches=2, of_last=3, cooldown_s=30)
-alerts = AlertWindow(rule)
-if alerts.observe(verdict.label_raw, verdict.confidence, leg=(endpoint, track_id)):
+alerts = AlertWindow(rule) if rule.applies(source, ingress_path) else None
+if alerts and alerts.observe(verdict.label_raw, verdict.confidence, leg=(endpoint, track_id)):
     send_action_fired_notification(...)
 ```
 
+- `on_source` / `on_ingress` (empty = any): `applies()` says whether the
+  rule runs for a call at all.
 - Hit: label in `on_result` and confidence ≥ `min_confidence` (if set).
 - `silence` / `error` / `unknown` don't take a slot; other labels do.
 - One window per leg; the window clears once the condition is met.
 - The cooldown is per rule for the whole call; a suppressed alert still
   clears the window.
+
+## Server settings (`server_env`)
+
+The env vars every simulator shares, named like the real (aurigin-core)
+services: `grpc_port()` reads `GRPC_PORT`; `server_tls(cert_dir)` reads
+`TLS_MODE` (`none` / `tls` / `mtls`), `TLS_CERT`, `TLS_KEY` and
+`TLS_CLIENT_CA` and fails at start-up when an explicit mode is missing a
+file; `grpc_server_credentials()` turns that into gRPC credentials. With
+`TLS_MODE` unset and `auto_tls=True` it serves TLS when the example certs
+exist. `env_str` / `env_int` / `env_float` / `env_bool` read typed values
+and exit with a message naming the variable on a bad one. Simulator-only
+settings use a `SIM_` prefix.
 
 ## Use from a simulator
 

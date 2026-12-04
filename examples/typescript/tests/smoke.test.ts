@@ -83,7 +83,7 @@ function startServer(port: number): ChildProcess {
     {
       env: {
         ...process.env,
-        PORT: String(port),
+        GRPC_PORT: String(port),
         PYTHONPATH: [GEN_PY, SIMULATOR_SRC, SHARED_SRC, process.env.PYTHONPATH ?? ""].join(path.delimiter),
       },
       stdio: ["ignore", "pipe", "pipe"],
@@ -142,9 +142,8 @@ test("client streams silence and roundtrips analyses", async () => {
     assert.equal(code, 0, `client failed: stderr=${stderr}`);
     assert.match(stdout, /Session: /, `missing session line in:\n${stdout}`);
     assert.match(stdout, /FINAL/);
-    // Simulator issues per-session ids like 'sim-<32 hex>' (matches dfs's
-    // 'pre-<32 hex>' shape). Pin the prefix only.
-    assert.match(stdout, /sim-/, `missing simulator session id prefix in:\n${stdout}`);
+    // Session ids have aurigin-deepfake's shape, 'pre-<32 hex>'. Pin the prefix only.
+    assert.match(stdout, /pre-[0-9a-f]{32}/, `missing session id prefix in:\n${stdout}`);
     // NOTE: we deliberately don't assert AnalysisResult lines here. The
     // scenario-driven server emits curve samples at wallclock 1 s / 2 s / 3 s,
     // but the client streams its silence fallback as fast as gRPC can
@@ -288,7 +287,7 @@ function startFingerprintServer(port: number): ChildProcess {
     {
       env: {
         ...process.env,
-        PORT: String(port),
+        GRPC_PORT: String(port),
         PYTHONPATH: [GEN_PY, FINGERPRINT_SIMULATOR_SRC, SHARED_SRC, process.env.PYTHONPATH ?? ""].join(path.delimiter),
       },
       stdio: ["ignore", "pipe", "pipe"],
@@ -319,7 +318,7 @@ test("fingerprint_client streams silence and roundtrips one EmbeddingResult", as
     );
     assert.equal(code, 0, `fingerprint_client failed: stderr=${stderr}`);
     assert.match(stdout, /Session: /, `missing session line in:\n${stdout}`);
-    assert.match(stdout, /sim-/, `missing simulator session id prefix in:\n${stdout}`);
+    assert.match(stdout, /fp-[0-9a-f]{32}/, `missing session id prefix in:\n${stdout}`);
     // 10 × 500 ms silence chunks fills one 5000 ms window exactly → one EmbeddingResult.
     assert.match(
       stdout,
@@ -367,7 +366,7 @@ test("fingerprint sim produces identical embeddings for identical input across r
 // cycled by turn index — no scenarios, no YAML). Two tests:
 //
 //   1. Silence roundtrip — proto/wire smoke on the fallback path.
-//      4 s of silence @ default TURN_MS=2000 → exactly 2 TranscriptTurns
+//      4 s of silence @ default SIM_TURN_MS=2000 → exactly 2 TranscriptTurns
 //      + 1 FinalResult.
 //   2. Determinism — the sim's core invariant is "same input → same
 //      transcript". Run the silence client twice, assert the same
@@ -388,7 +387,7 @@ function startAsrServer(port: number): ChildProcess {
     {
       env: {
         ...process.env,
-        PORT: String(port),
+        GRPC_PORT: String(port),
         PYTHONPATH: [GEN_PY, ASR_SIMULATOR_SRC, SHARED_SRC, process.env.PYTHONPATH ?? ""].join(path.delimiter),
       },
       stdio: ["ignore", "pipe", "pipe"],

@@ -1,6 +1,6 @@
 """Deterministic gRPC simulator for Fingerprint.ExtractFingerprint.
 
-Buffers the client's AudioFrame stream into `WINDOW_MS`-long windows
+Buffers the client's AudioFrame stream into `MODEL_WINDOW_SECONDS`-long windows
 (default 5000 ms — matches the WavLM fine-tune training config in
 aurigin-fingerprint) and emits one `EmbeddingResult` per completed
 window plus a terminal `FinalResult` at end-of-stream.
@@ -17,7 +17,7 @@ machine, useful for:
 
 Windows are paced by the audio received and the end-of-stream tail is
 handled like the real aurigin-fingerprint (shared AudioWindower from
-examples/simulator/_shared): a tail of at least MIN_ANALYSIS_MS gets one
+examples/simulator/_shared): a tail of at least MIN_ANALYSIS_DURATION_S gets one
 last, shorter embedding; a shorter one is dropped / extended /
 recomputed per TAIL_STRATEGY. FingerprintConfig overrides (tail_strategy,
 min_analysis_duration_s) apply per session. Like the real service there
@@ -27,30 +27,46 @@ Zero scenarios, zero YAML, zero fault injection — deliberately minimal.
 Add those systems if / when embedding-behaviour variation becomes a
 real testing need.
 
-Env vars:
-    PORT               gRPC listen port                                (default 50051)
-    WINDOW_MS          window length in ms (matches fingerprint-service) (default 5000)
-    MIN_ANALYSIS_MS    shortest tail analysed on its own, in ms        (default 1000, = min_analysis_duration_s)
-    TAIL_STRATEGY      drop | extend | recompute                        (default drop)
-    EMBEDDING_DIM      dimensionality of the returned unit vectors    (default 768)
-    MODEL_NAME         value echoed on CreateSessionResponse          (default "wavlm-sim")
-    MODEL_VERSION      value echoed on CreateSessionResponse + FinalResult (default "0.0.0-sim")
+Every frame is decoded to 16 kHz mono first, like the real service, so
+codec / rate changes mid-stream are accepted.
+
+Env vars — names of the real aurigin-fingerprint where it has the setting,
+`SIM_` for simulator-only ones:
+    GRPC_PORT                gRPC listen port                           (default 50051)
+    TLS_MODE                 none | tls | mtls; unset = TLS if the example certs exist
+    TLS_CERT / TLS_KEY / TLS_CLIENT_CA   PEM paths (default examples/certs/)
+    MODEL_WINDOW_SECONDS     window length in seconds                   (default 5.0)
+    MIN_ANALYSIS_DURATION_S  shortest tail analysed on its own, seconds (default 1.0)
+    TAIL_STRATEGY            drop | extend | recompute                  (default drop)
+    MODEL_HUB_REPO           echoed as CreateSessionResponse.model_name (default "aurigin/wavlm-fingerprint")
+    MODEL_HUB_REVISION       echoed as model_version                    (default "sim")
+    SIM_EMBEDDING_DIM        dimensionality of the returned unit vectors (default 768)
 """
 
 from __future__ import annotations
 
 import asyncio
 import hashlib
-import os
 import signal
 import struct
 import sys
+import uuid
 from pathlib import Path
 
 import grpc
 from aurigin.fingerprint.v1 import fingerprint_pb2 as pb
 from aurigin.fingerprint.v1 import fingerprint_pb2_grpc as pb_grpc
-from aurigin_simulator_common import AudioWindower, TailStrategy, bytes_per_sample
+from aurigin_simulator_common import (
+    AudioWindower,
+    CodecUnimplementedError,
+    TailStrategy,
+    env_float,
+    env_int,
+    env_str,
+    grpc_port,
+    grpc_server_credentials,
+    server_tls,
+)
 
 # Default paths resolve to the shared examples/ tree so the same certs
 # used by the deepfake simulator are reused here without duplication.
@@ -97,34 +113,8 @@ def _synthetic_embedding(payload: bytes, dim: int) -> bytes:
     return struct.pack(f"<{dim}f", *unit)
 
 
-def _load_tls() -> tuple[bytes, bytes] | None:
-    """Return (key_bytes, cert_bytes) if a usable keypair is present, else None.
-
-    Auto-detect: defaults to examples/certs/server.{crt,key} (committed
-    to the repo so the example is TLS-by-default). Override via
-    TLS_CERT / TLS_KEY env vars; point them at non-existent paths to
-    force insecure mode.
-    """
-    cert_path = Path(os.environ.get("TLS_CERT", DEFAULT_TLS_DIR / "server.crt"))
-    key_path = Path(os.environ.get("TLS_KEY", DEFAULT_TLS_DIR / "server.key"))
-    if cert_path.is_file() and key_path.is_file():
-        return key_path.read_bytes(), cert_path.read_bytes()
-    return None
 
 
-def _mtls_client_ca() -> bytes | None:
-    """Return the PEM bytes to verify client certs against when MTLS=1.
-
-    Defaults to examples/certs/client.crt — the committed self-signed
-    client cert acts as its own CA, matching the deepfake simulator's
-    setup so both sims can share the same `examples/certs/` tree.
-    """
-    if os.environ.get("MTLS", "").lower() not in ("1", "true", "yes"):
-        return None
-    ca_path = Path(os.environ.get("TLS_CLIENT_CA", DEFAULT_TLS_DIR / "client.crt"))
-    if ca_path.is_file():
-        return ca_path.read_bytes()
-    return None
 
 
 class FingerprintImpl(pb_grpc.FingerprintServicer):
@@ -166,9 +156,6 @@ class FingerprintImpl(pb_grpc.FingerprintServicer):
 
     async def ExtractFingerprint(self, request_iterator, context):  # noqa: N802 - gRPC RPC name
         peer = context.peer() if context else "?"
-        # Deterministic per-session id: sha256(peer + first-frame payload).
-        # Kept short (sim-<8 hex>) matching the deepfake simulator's convention
-        # so grep patterns work across both sims.
         session_id: str = ""
         embedding_count: int = 0
         min_ms, tail = self._min_analysis_ms, self._tail_strategy
@@ -190,7 +177,8 @@ class FingerprintImpl(pb_grpc.FingerprintServicer):
             kind = req.WhichOneof("request")
 
             if kind == "create_session_request":
-                session_id = "sim-" + hashlib.sha256(peer.encode("utf-8", errors="replace")).hexdigest()[:8]
+                # Same shape as aurigin-fingerprint: "fp-" + full UUID hex.
+                session_id = f"fp-{uuid.uuid4().hex}"
                 # Log the inbound call before the runner starts so the operator
                 # sees which session was accepted. Matches the deepfake sim's
                 # [incoming] line for cross-sim grep parity.
@@ -216,21 +204,10 @@ class FingerprintImpl(pb_grpc.FingerprintServicer):
                 continue
 
             af = req.audio_frame
-            if bytes_per_sample(af.codec) is None:
-                await context.abort(
-                    grpc.StatusCode.UNIMPLEMENTED,
-                    f"codec {af.codec} not supported by fingerprint simulator",
-                )
-                return
-            if af.sample_rate_hz == 0 or af.channels == 0:
-                await context.abort(
-                    grpc.StatusCode.INVALID_ARGUMENT,
-                    "audio_frame.sample_rate_hz and channels are required",
-                )
-                return
-
             if windower is None:
-                windower = AudioWindower(self._window_ms, min_analysis_ms=min_ms, tail_strategy=tail)
+                windower = AudioWindower(
+                    self._window_ms, min_analysis_ms=min_ms, tail_strategy=tail, resample_to=16000
+                )
             try:
                 # Every full window of audio received → one EmbeddingResult. A
                 # single frame carrying several windows (offline scan) emits
@@ -238,7 +215,10 @@ class FingerprintImpl(pb_grpc.FingerprintServicer):
                 windows = windower.feed(
                     af.payload, codec=af.codec, sample_rate_hz=af.sample_rate_hz, channels=af.channels
                 )
-            except ValueError as exc:  # audio format changed mid-stream
+            except CodecUnimplementedError as exc:  # OPUS, like the real service
+                await context.abort(grpc.StatusCode.UNIMPLEMENTED, str(exc))
+                return
+            except ValueError as exc:  # UNSPECIFIED codec, rate / channels <= 0
                 await context.abort(grpc.StatusCode.INVALID_ARGUMENT, str(exc))
                 return
             for window in windows:
@@ -261,7 +241,7 @@ class FingerprintImpl(pb_grpc.FingerprintServicer):
             ),
         )
         print(
-            f"[{session_id or 'sim-anon'}] end | total={total_audio_ms}ms | embeddings={embedding_count} "
+            f"[{session_id or 'fp-anon'}] end | total={total_audio_ms}ms | embeddings={embedding_count} "
             f"| tail_dropped={dropped_ms}ms",
             file=sys.stderr, flush=True,
         )
@@ -290,32 +270,18 @@ async def _serve_async(
         server,
     )
 
-    tls = _load_tls()
-    if tls is not None:
-        key_bytes, cert_bytes = tls
-        client_ca = _mtls_client_ca()
-        if client_ca is not None:
-            creds = grpc.ssl_server_credentials(
-                [(key_bytes, cert_bytes)],
-                root_certificates=client_ca,
-                require_client_auth=True,
-            )
-            tls_status = "mTLS (self-signed, examples/certs/)"
-        else:
-            creds = grpc.ssl_server_credentials([(key_bytes, cert_bytes)])
-            tls_status = "TLS (self-signed, examples/certs/)"
-            if os.environ.get("MTLS", "").lower() in ("1", "true", "yes"):
-                tls_status += " — MTLS=1 but examples/certs/client.crt missing, falling back to plain TLS"
+    tls = server_tls(DEFAULT_TLS_DIR)
+    creds = grpc_server_credentials(tls)
+    if creds is not None:
         server.add_secure_port(f"[::]:{port}", creds)
     else:
         server.add_insecure_port(f"[::]:{port}")
-        tls_status = "insecure (no examples/certs/server.crt found)"
     await server.start()
     print(
         f"Fingerprint simulator listening on :{port} | "
-        f"window_ms={window_ms} | min_analysis_ms={min_analysis_ms} | tail={tail_strategy.value} | "
+        f"model_window_seconds={window_ms / 1000:g} | min_analysis_duration_s={min_analysis_ms / 1000:g} | tail={tail_strategy.value} | "
         f"embedding_dim={embedding_dim} | "
-        f"model={model_name}@{model_version} | transport={tls_status}",
+        f"model={model_name}@{model_version} | tls_mode={tls.mode} ({tls.label})",
         file=sys.stderr, flush=True,
     )
 
@@ -338,14 +304,15 @@ async def _serve_async(
     print("Fingerprint simulator stopped.", file=sys.stderr, flush=True)
 
 
-def serve(port: int = 50051) -> None:
-    window_ms = int(os.environ.get("WINDOW_MS", "5000"))
-    embedding_dim = int(os.environ.get("EMBEDDING_DIM", "768"))
-    model_name = os.environ.get("MODEL_NAME", "wavlm-sim")
-    model_version = os.environ.get("MODEL_VERSION", "0.0.0-sim")
-    # Real aurigin-fingerprint defaults: min_analysis_duration_s=1.0, tail_strategy=drop.
-    min_analysis_ms = int(os.environ.get("MIN_ANALYSIS_MS", "1000"))
-    tail_strategy = TailStrategy.parse(os.environ.get("TAIL_STRATEGY", "drop"))
+def serve(port: int | None = None) -> None:
+    port = grpc_port(50051) if port is None else port
+    # Real aurigin-fingerprint names and defaults (seconds, like the service).
+    window_ms = int(round(env_float("MODEL_WINDOW_SECONDS", 5.0) * 1000))
+    min_analysis_ms = int(round(env_float("MIN_ANALYSIS_DURATION_S", 1.0) * 1000))
+    tail_strategy = TailStrategy.parse(env_str("TAIL_STRATEGY", "drop"))
+    model_name = env_str("MODEL_HUB_REPO", "aurigin/wavlm-fingerprint")
+    model_version = env_str("MODEL_HUB_REVISION", "sim")
+    embedding_dim = env_int("SIM_EMBEDDING_DIM", 768)
     # Same event-loop pattern as the deepfake simulator — see its server.py
     # for why we don't use asyncio.run().
     loop = asyncio.new_event_loop()
@@ -366,4 +333,4 @@ def serve(port: int = 50051) -> None:
 
 
 if __name__ == "__main__":
-    serve(int(os.environ.get("PORT", "50051")))
+    serve()

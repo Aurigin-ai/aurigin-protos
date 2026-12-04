@@ -34,7 +34,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import Enum
 
-from .codecs import bytes_for_ms, bytes_per_sample, duration_ms
+from .codecs import S16LE, bytes_for_ms, duration_ms, to_pcm16_mono, validate_frame
 
 
 class TailStrategy(str, Enum):
@@ -86,7 +86,12 @@ class AudioWindower:
         *,
         min_analysis_ms: int = 1000,
         tail_strategy: TailStrategy | str = TailStrategy.DROP,
+        resample_to: int | None = None,
     ) -> None:
+        """`resample_to` (e.g. 16000): decode every frame to mono S16LE at
+        that rate first, like the real services. Codec / rate / channel
+        changes mid-stream are then fine and windows sit on one timeline.
+        Without it the first frame pins the format and a change is an error."""
         if window_ms <= 0:
             raise ValueError("window_ms must be positive")
         if min_analysis_ms < 0:
@@ -94,6 +99,7 @@ class AudioWindower:
         self.window_ms = window_ms
         self.min_analysis_ms = min_analysis_ms
         self.tail_strategy = TailStrategy.parse(tail_strategy)
+        self.resample_to = resample_to
         self._defer = self.tail_strategy in (TailStrategy.EXTEND, TailStrategy.RECOMPUTE)
         self._format: tuple[int, int, int] | None = None  # (codec, rate, channels)
         self._window_bytes = 0
@@ -118,11 +124,19 @@ class AudioWindower:
     # ─── API ──────────────────────────────────────────────────────────
 
     def feed(self, payload: bytes, *, codec: int, sample_rate_hz: int, channels: int) -> list[Window]:
-        """Buffer one frame's payload; return every window completed so far."""
+        """Buffer one frame's payload; return every window completed so far.
+
+        Raises :class:`CodecUnimplementedError` for OPUS and ValueError for
+        any other invalid frame (same messages as the real services)."""
+        if self.resample_to:
+            payload = to_pcm16_mono(
+                payload, codec=codec, sample_rate_hz=sample_rate_hz, channels=channels,
+                target_rate_hz=self.resample_to,
+            )
+            codec, sample_rate_hz, channels = S16LE, self.resample_to, 1
         fmt = (codec, sample_rate_hz, channels)
         if self._format is None:
-            if bytes_per_sample(codec) is None:
-                raise ValueError(f"codec {codec} is not supported (no fixed bytes-per-sample)")
+            validate_frame(codec=codec, sample_rate_hz=sample_rate_hz, channels=channels)
             self._format = fmt
             self._window_bytes = bytes_for_ms(
                 self.window_ms, codec=codec, sample_rate_hz=sample_rate_hz, channels=channels

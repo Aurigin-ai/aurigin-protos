@@ -52,7 +52,7 @@ def target():
         port = s.getsockname()[1]
     proc = subprocess.Popen(
         [sys.executable, "-m", "recording_simulator_service"],
-        env={**_env(), "PORT": str(port), "TLS_CERT": "", "TLS_KEY": ""},
+        env={**_env(), "GRPC_PORT": str(port), "TLS_MODE": "none"},
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
@@ -151,7 +151,7 @@ def test_recording_client_output(target):
             sys.executable, str(EXAMPLES_DIR / "recording_client.py"),
             "--target", target, "--audio-file", str(FIXTURE), "--call-uuid", "call-demo",
         ],
-        env={**_env(), "TLS_CA": "/dev/null"},
+        env={**_env(), "TLS_MODE": "none"},
         capture_output=True,
         text=True,
         timeout=30,
@@ -165,7 +165,7 @@ def test_recording_client_output(target):
 
     bad = subprocess.run(
         [sys.executable, str(EXAMPLES_DIR / "recording_client.py"), "--target", target, "--audio-file", str(REPO_ROOT / "examples" / "audio" / "fixtures" / "test_call_alaw.wav")],
-        env={**_env(), "TLS_CA": "/dev/null"},
+        env={**_env(), "TLS_MODE": "none"},
         capture_output=True,
         text=True,
         timeout=30,

@@ -39,10 +39,10 @@ uv sync
 uv run fingerprint-simulator-service
 ```
 
-Default port `50051`; override with `PORT=…`. Auto-detects
+Default port `50051`; override with `GRPC_PORT=…`. Auto-detects
 `examples/certs/server.{crt,key}` for TLS-by-default when running from
 the repo tree — the same committed self-signed certs the deepfake
-simulator uses. Set `TLS_CERT= TLS_KEY=` (empty) to serve plaintext,
+simulator uses. Set `TLS_MODE=none` to serve plaintext,
 which is how a locally running orchestrator dials its consumers:
 
 ```bash
@@ -54,33 +54,37 @@ just sim-fingerprint
 
 | Env | Default | Purpose |
 |---|---|---|
-| `PORT` | `50051` | gRPC listen port. |
-| `WINDOW_MS` | `5000` | Window length in ms. Matches the real fingerprint-service's `MODEL_WINDOW_SECONDS * 1000`. Change only for testing client-side windowing behaviour. |
-| `MIN_ANALYSIS_MS` | `1000` | Shortest end-of-stream tail that gets its own (shorter) embedding. Matches the real service's `min_analysis_duration_s`. |
-| `TAIL_STRATEGY` | `drop` | What happens to a tail shorter than `MIN_ANALYSIS_MS`: `drop` (default, like the real service), `extend` (folded into the last window), `recompute` (last window slides back to end-of-stream). |
-| `EMBEDDING_DIM` | `768` | Dimensionality of the returned unit vectors. Matches `microsoft/wavlm-base-plus`. |
-| `TLS_CERT` / `TLS_KEY` | `<repo>/examples/certs/server.{crt,key}` | Server TLS keypair. Both files present → TLS; otherwise insecure. Set them empty to force plaintext. |
-| `TLS_CLIENT_CA` | `<repo>/examples/certs/client.crt` | Client-cert trust anchor when `MTLS=1`. |
-| `MTLS` | (unset) | `1` / `true` / `yes` → require client cert chaining to `TLS_CLIENT_CA`. |
+| `GRPC_PORT` | `50051` | gRPC listen port. |
+| `MODEL_WINDOW_SECONDS` | `5.0` | Window length in seconds, as in aurigin-fingerprint. Change only for testing client-side windowing behaviour. |
+| `MIN_ANALYSIS_DURATION_S` | `1.0` | Shortest end-of-stream tail that gets its own (shorter) embedding, in seconds. |
+| `TAIL_STRATEGY` | `drop` | What happens to a tail shorter than `MIN_ANALYSIS_DURATION_S`: `drop` (default, like the real service), `extend` (folded into the last window), `recompute` (last window slides back to end-of-stream). |
+| `MODEL_HUB_REPO` | `aurigin/wavlm-fingerprint` | `CreateSessionResponse.model_name` (aurigin-fingerprint's setting). |
+| `MODEL_HUB_REVISION` | `sim` | `CreateSessionResponse.model_version` and `FinalResult.model_version`. |
+| `SIM_EMBEDDING_DIM` | `768` | Dimensionality of the returned unit vectors. Matches `microsoft/wavlm-base-plus`. |
+| `TLS_MODE` | unset | `none` \| `tls` \| `mtls`, as in the real services. Unset: TLS when the example certs exist, else plaintext. |
+| `TLS_CERT` / `TLS_KEY` | `<repo>/examples/certs/server.{crt,key}` | Server keypair for `tls` / `mtls`; missing files stop the simulator at start-up. |
+| `TLS_CLIENT_CA` | `<repo>/examples/certs/client.crt` | CA that client certificates must chain to (`mtls`). |
 
 ## Wire
 
 Accepts `ExtractFingerprintRequest.oneof request`:
 
-- `create_session_request` — server assigns a deterministic
-  `sim-<8 hex>` session id from `sha256(peer)`.
+- `create_session_request` — session id `fp-<32 hex>`, like
+  aurigin-fingerprint.
 - `audio_frame` — Aurigin-native `AudioFrame` (self-describing codec +
   rate + channels). Supported codecs: `S16LE`, `S16BE`, `S24LE`,
-  `S32LE`, `F32LE`, `PCMU`, `PCMA`. `OPUS` returns `UNIMPLEMENTED`
-  (matches the real service's codec support). No legacy
+  `S32LE`, `F32LE`, `PCMU`, `PCMA`, each decoded to 16 kHz mono first, so
+  codec / rate changes mid-stream continue. `OPUS` returns
+  `UNIMPLEMENTED`; an unspecified codec, rate 0 or channels 0
+  `INVALID_ARGUMENT` (matches the real service). No legacy
   `twilio.AudioBuffer` fork — the fingerprint proto never carried it.
 
 Embeddings are paced by the **audio received**: one `EmbeddingResult`
-per completed `WINDOW_MS` of audio, with `audio_offset_ms` /
+per completed `MODEL_WINDOW_SECONDS` of audio, with `audio_offset_ms` /
 `duration_ms` in audio time. No audio, no embeddings.
 
 **End of stream**, like the real aurigin-fingerprint: a tail of at
-least `MIN_ANALYSIS_MS` (1 s) gets one last, shorter embedding; a
+least `MIN_ANALYSIS_DURATION_S` (1 s) gets one last, shorter embedding; a
 shorter tail is handled per `TAIL_STRATEGY`. With 11 s of audio:
 (0, 5000), (5000, 5000), (10000, 1000). With 10.5 s: (0, 5000),
 (5000, 5000) and the 0.5 s tail dropped (`drop`), or (5500, 5000) as the
@@ -99,7 +103,7 @@ windows get embeddings too. The windowing lives in the shared
 
 Standard gRPC listen port `:50051` (matches every other Aurigin
 consumer service — in production each pod binds `50051` in its own
-network namespace). Override with `PORT=…` for local runs that need
+network namespace). Override with `GRPC_PORT=…` for local runs that need
 to coexist with something else on the loopback.
 
 ### Running side-by-side with the deepfake simulator
@@ -115,7 +119,7 @@ uv run deepfake-simulator-service                # :50051
 
 # Terminal 2 — fingerprint on a different port
 cd examples/simulator/fingerprint
-PORT=50052 uv run fingerprint-simulator-service  # :50052
+GRPC_PORT=50052 uv run fingerprint-simulator-service  # :50052
 
 # Clients — point each at its sim's port
 cd examples/python

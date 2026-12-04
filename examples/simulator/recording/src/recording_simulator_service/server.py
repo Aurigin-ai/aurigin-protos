@@ -26,8 +26,11 @@ would produce while `sha256` covers the received payload (the real one
 hashes the converted bytes). With a single, matching audio format —
 the usual case — `bytes` and `sha256` equal the real recorder's.
 
-Env vars:
-    PORT          gRPC listen port                                     (default 50051)
+Env vars — recorder-service names (it also accepts them with its
+RECORDER_ prefix; the simulator takes the bare ones):
+    GRPC_PORT     gRPC listen port                                     (default 50051)
+    TLS_MODE      none | tls | mtls; unset = TLS if the example certs exist
+    TLS_CERT / TLS_KEY / TLS_CLIENT_CA   PEM paths (default examples/certs/)
     OUTPUT_DIR    directory shown in planned_blob_uri / blob_uri       (default recordings, like RECORDER_OUTPUT_DIR)
     TARGET_CODEC  s16le | mulaw | f32le; unset = lock on first frame   (default unset, like RECORDER_TARGET_CODEC)
     TARGET_RATE   output sample rate, Hz; 0 = lock on first frame      (default 0, like RECORDER_TARGET_RATE)
@@ -37,7 +40,6 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import os
 import signal
 import sys
 import uuid
@@ -48,7 +50,14 @@ import grpc
 from aurigin.media.v1 import audio_frame_pb2 as af_pb
 from aurigin.recording.v1 import recording_pb2 as pb
 from aurigin.recording.v1 import recording_pb2_grpc as pb_grpc
-from aurigin_simulator_common import bytes_per_sample
+from aurigin_simulator_common import (
+    bytes_per_sample,
+    env_int,
+    env_str,
+    grpc_port,
+    grpc_server_credentials,
+    server_tls,
+)
 
 # Default paths resolve to the shared examples/ tree so the same certs
 # used by the deepfake / fingerprint / replay simulators are reused
@@ -92,21 +101,8 @@ def _codec_name(codec: int) -> str:
         return af_pb.AudioCodec.Name(codec)
     except ValueError:
         return str(codec)
-def _load_tls() -> tuple[bytes, bytes] | None:
-    cert_path = Path(os.environ.get("TLS_CERT", DEFAULT_TLS_DIR / "server.crt"))
-    key_path = Path(os.environ.get("TLS_KEY", DEFAULT_TLS_DIR / "server.key"))
-    if cert_path.is_file() and key_path.is_file():
-        return key_path.read_bytes(), cert_path.read_bytes()
-    return None
 
 
-def _mtls_client_ca() -> bytes | None:
-    if os.environ.get("MTLS", "").lower() not in ("1", "true", "yes"):
-        return None
-    ca_path = Path(os.environ.get("TLS_CLIENT_CA", DEFAULT_TLS_DIR / "client.crt"))
-    if ca_path.is_file():
-        return ca_path.read_bytes()
-    return None
 
 
 class RecordingImpl(pb_grpc.RecordingServicer):
@@ -245,31 +241,17 @@ async def _serve_async(port: int, output_dir: str, target_codec: str, target_rat
         RecordingImpl(output_dir=output_dir, target_codec=target_codec, target_rate=target_rate), server
     )
 
-    tls = _load_tls()
-    if tls is not None:
-        key_bytes, cert_bytes = tls
-        client_ca = _mtls_client_ca()
-        if client_ca is not None:
-            creds = grpc.ssl_server_credentials(
-                [(key_bytes, cert_bytes)],
-                root_certificates=client_ca,
-                require_client_auth=True,
-            )
-            tls_status = "mTLS (self-signed, examples/certs/)"
-        else:
-            creds = grpc.ssl_server_credentials([(key_bytes, cert_bytes)])
-            tls_status = "TLS (self-signed, examples/certs/)"
-            if os.environ.get("MTLS", "").lower() in ("1", "true", "yes"):
-                tls_status += " — MTLS=1 but examples/certs/client.crt missing, falling back to plain TLS"
+    tls = server_tls(DEFAULT_TLS_DIR)
+    creds = grpc_server_credentials(tls)
+    if creds is not None:
         server.add_secure_port(f"[::]:{port}", creds)
     else:
         server.add_insecure_port(f"[::]:{port}")
-        tls_status = "insecure (no examples/certs/server.crt found)"
     await server.start()
     print(
         f"Recording simulator listening on :{port} | "
         f"output_dir={output_dir} | target_codec={target_codec or 'first-frame'} | "
-        f"target_rate={target_rate or 'first-frame'} | transport={tls_status}",
+        f"target_rate={target_rate or 'first-frame'} | tls_mode={tls.mode} ({tls.label})",
         file=sys.stderr, flush=True,
     )
 
@@ -289,13 +271,14 @@ async def _serve_async(port: int, output_dir: str, target_codec: str, target_rat
     print("Recording simulator stopped.", file=sys.stderr, flush=True)
 
 
-def serve(port: int = 50051) -> None:
+def serve(port: int | None = None) -> None:
+    port = grpc_port(50051) if port is None else port
     # Same defaults as recorder-service (RECORDER_OUTPUT_DIR / _TARGET_CODEC / _TARGET_RATE).
-    output_dir = os.environ.get("OUTPUT_DIR", "recordings")
-    target_codec = os.environ.get("TARGET_CODEC", "").strip().lower()
+    output_dir = env_str("OUTPUT_DIR", "recordings")
+    target_codec = env_str("TARGET_CODEC").lower()
     if target_codec and target_codec not in _CODEC_BY_WIRE_FORMAT:
         raise SystemExit(f"TARGET_CODEC must be one of {sorted(_CODEC_BY_WIRE_FORMAT)} (got {target_codec!r})")
-    target_rate = int(os.environ.get("TARGET_RATE", "0"))
+    target_rate = env_int("TARGET_RATE", 0)
     loop = asyncio.new_event_loop()
     try:
         loop.run_until_complete(_serve_async(port, output_dir, target_codec, target_rate))
@@ -304,4 +287,4 @@ def serve(port: int = 50051) -> None:
 
 
 if __name__ == "__main__":
-    serve(int(os.environ.get("PORT", "50051")))
+    serve()

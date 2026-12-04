@@ -223,7 +223,8 @@ export function recvCall(
         const offsetS = (Number(r.audioOffsetMs) / 1000).toFixed(2).padStart(6);
         log(
           `   Analysis @ ${offsetS}s | score=${r.score.toFixed(3)} | ` +
-            `label=${r.label.padEnd(18)} | confidence=${r.confidence.toFixed(2)}`,
+            `label=${r.label.padEnd(18)} | confidence=${r.confidence.toFixed(2)} | ` +
+            `silence=${r.silencePct.toFixed(0).padStart(3)}%`,
         );
       } else if (response.finalResult) {
         const f = response.finalResult;
@@ -234,7 +235,8 @@ export function recvCall(
         log(
           `☎️  Call ended | total=${(Number(f.totalAudioMs) / 1000).toFixed(2)}s | ` +
             `score=${f.overallScore.toFixed(3)} | label=${f.overallLabel} | ` +
-            `analyses=${f.analysisCount}`,
+            `analyses=${f.analysisCount} | silence_mean=${f.silencePctMean.toFixed(0)}% | ` +
+            `wall=${f.wallMs}ms | rtf=${f.rtf.toFixed(3)}`,
         );
       }
     });

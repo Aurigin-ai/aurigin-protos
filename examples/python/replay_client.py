@@ -92,13 +92,14 @@ def _run_session(stub, request_iter, label: str) -> None:
             print(
                 f"Analysis | offset={r.audio_offset_ms}ms | duration={r.duration_ms}ms | "
                 f"score={r.score:.3f} | label={r.label_raw or r.label} | "
-                f"confidence={r.confidence:.2f}",
+                f"confidence={r.confidence:.2f} | silence={r.silence_pct:.0f}%",
             )
         elif kind == "final_result":
             f = response.final_result
             print(
                 f"FINAL    | total={f.total_audio_ms}ms | score={f.overall_score:.3f} | "
-                f"label={f.overall_label_raw or f.overall_label} | analyses={f.analysis_count}",
+                f"label={f.overall_label_raw or f.overall_label} | analyses={f.analysis_count} | "
+                f"silence_mean={f.silence_pct_mean:.0f}% | wall={f.wall_ms}ms | rtf={f.rtf:.3f}",
             )
 
 

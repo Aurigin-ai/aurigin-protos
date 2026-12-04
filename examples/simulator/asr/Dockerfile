@@ -41,7 +41,7 @@ FROM python:${PYTHON_VERSION}-slim-bookworm AS runtime
 ENV PATH="/opt/venv/bin:$PATH" \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
-    PORT=50051
+    GRPC_PORT=50051
 
 RUN useradd --create-home --uid 10001 app
 

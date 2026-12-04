@@ -10,7 +10,7 @@ from __future__ import annotations
 import pytest
 from conftest import PCMU, S16LE, silence
 
-from aurigin_simulator_common import AudioWindower, TailStrategy
+from aurigin_simulator_common import CodecUnimplementedError, AudioWindower, TailStrategy
 
 
 def _run(w: AudioWindower, payload: bytes, fmt: dict, *, chunk_ms: int = 20) -> list:
@@ -99,9 +99,31 @@ def test_format_change_rejected(s16):
         w.feed(silence(10), codec=S16LE, sample_rate_hz=8000, channels=1)
 
 
-def test_opus_rejected():
-    with pytest.raises(ValueError, match="not supported"):
+def test_opus_rejected_as_unimplemented():
+    with pytest.raises(CodecUnimplementedError, match="AUDIO_CODEC_OPUS is reserved"):
         AudioWindower(5000).feed(b"\x00" * 10, codec=8, sample_rate_hz=48000, channels=1)
+
+
+@pytest.mark.parametrize(
+    ("codec", "rate", "channels", "message"),
+    [(0, 16000, 1, "AUDIO_CODEC_UNSPECIFIED"), (S16LE, 0, 1, "invalid sample rate"), (S16LE, 16000, 0, "invalid channel count")],
+)
+def test_invalid_frames_rejected(codec, rate, channels, message):
+    with pytest.raises(ValueError, match=message) as exc:
+        AudioWindower(5000).feed(b"\x00" * 10, codec=codec, sample_rate_hz=rate, channels=channels)
+    assert not isinstance(exc.value, CodecUnimplementedError)
+
+
+def test_resample_to_accepts_format_changes():
+    """Like the real services: every frame becomes 16 kHz mono, so switching
+    codec / rate / channels mid-stream keeps one timeline."""
+    w = AudioWindower(1000, resample_to=16000)
+    assert w.feed(silence(500), codec=S16LE, sample_rate_hz=16000, channels=1) == []
+    ulaw_8k = bytes([0xFF]) * 4000  # 500 ms of PCMU silence at 8 kHz
+    [window] = w.feed(ulaw_8k, codec=6, sample_rate_hz=8000, channels=1)
+    assert (window.offset_ms, window.duration_ms) == (0, 1000)
+    assert w.format == (S16LE, 16000, 1)
+    assert w.total_ms == 1000
 
 
 def test_bad_strategy_rejected():

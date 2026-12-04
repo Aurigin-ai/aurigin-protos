@@ -1,4 +1,4 @@
-"""ASR simulator TURN_MODE=vad: turns cut on pauses, like aurigin-asr.
+"""ASR simulator SIM_TURN_MODE=vad: turns cut on pauses, like aurigin-asr.
 
 Mirrors aurigin-core TurnCutter's rules with aurigin-asr's defaults
 (pause 800 ms, max turn 10 s, min speech 300 ms, pre-roll 200 ms) using
@@ -51,10 +51,9 @@ def _spawn(turn_mode: str):
         port = s.getsockname()[1]
     env = {
         **os.environ,
-        "PORT": str(port),
-        "TLS_CERT": "",
-        "TLS_KEY": "",
-        "TURN_MODE": turn_mode,
+        "GRPC_PORT": str(port),
+        "TLS_MODE": "none",
+        "SIM_TURN_MODE": turn_mode,
         "PYTHONPATH": os.pathsep.join([str(GEN_PY), str(SIMULATOR_SRC), str(SHARED_SRC), os.environ.get("PYTHONPATH", "")]),
     }
     proc = subprocess.Popen(

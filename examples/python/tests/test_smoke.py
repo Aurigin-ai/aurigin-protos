@@ -82,7 +82,7 @@ def server(env: dict[str, str]):
     port = _free_port()
     proc = subprocess.Popen(
         [sys.executable, "-m", "deepfake_simulator_service"],
-        env={**env, "PORT": str(port)},
+        env={**env, "GRPC_PORT": str(port)},
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
@@ -123,9 +123,8 @@ def test_client_silence_roundtrip(server, env: dict[str, str], tmp_path):
     assert result.returncode == 0, f"client failed: stderr={result.stderr}"
     assert "Session:" in result.stdout, f"missing session line in:\n{result.stdout}"
     assert "FINAL" in result.stdout
-    # Simulator issues per-session ids like 'sim-<32 hex>' (matches dfs's
-    # specific value — just that the server emitted one.
-    assert "sim-" in result.stdout, f"missing simulator session id prefix in:\n{result.stdout}"
+    # Session ids have aurigin-deepfake's shape, 'pre-<32 hex>'. Pin the prefix only.
+    assert "pre-" in result.stdout, f"missing session id prefix in:\n{result.stdout}"
     # NOTE: we deliberately don't assert AnalysisResult lines here. The
     # scenario-driven server emits curve samples at wallclock 1 s / 2 s / 3 s,
     # but client.py's silence fallback sends all 6 × 500 ms chunks back-to-back

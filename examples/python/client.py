@@ -105,12 +105,18 @@ def _run_session(stub, request_iter, label: str, csv_out: ResultCSV | None = Non
                 confidence=r.confidence,
                 label=r.label,
             ))
-            print(f"Analysis | offset={r.audio_offset_ms}ms | score={r.score:.3f} | label={r.label} | confidence={r.confidence:.2f}")
+            print(
+                f"Analysis | offset={r.audio_offset_ms}ms | duration={r.duration_ms}ms | score={r.score:.3f} "
+                f"| label={r.label} | confidence={r.confidence:.2f} | silence={r.silence_pct:.0f}%"
+            )
         elif kind == "final_result":
             f = response.final_result
             audio_duration_ms = f.total_audio_ms
             global_result = f.overall_label
-            print(f"FINAL    | total={f.total_audio_ms}ms | score={f.overall_score:.3f} | label={f.overall_label} | analyses={f.analysis_count}")
+            print(
+                f"FINAL    | total={f.total_audio_ms}ms | score={f.overall_score:.3f} | label={f.overall_label} "
+                f"| analyses={f.analysis_count} | silence_mean={f.silence_pct_mean:.0f}% | wall={f.wall_ms}ms | rtf={f.rtf:.3f}"
+            )
 
     processing_time_ms = (time.perf_counter() - t_start) * 1000.0
     if csv_out is not None:

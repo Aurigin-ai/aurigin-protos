@@ -31,6 +31,5 @@ services:
       # file note.
       - "50051:50051"
     environment:
-      PORT: "50051"
-      OUTPUT_FORMAT: "wav"
+      GRPC_PORT: "50051"
     restart: unless-stopped

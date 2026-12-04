@@ -81,7 +81,7 @@ def server(env: dict[str, str]):
     port = _free_port()
     proc = subprocess.Popen(
         [sys.executable, "-m", "fingerprint_simulator_service"],
-        env={**env, "PORT": str(port)},
+        env={**env, "GRPC_PORT": str(port)},
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
@@ -124,9 +124,8 @@ def test_client_silence_roundtrip(server, env: dict[str, str], tmp_path):
     result = _run_client(port, env, tmp_path)
     assert result.returncode == 0, f"client failed: stderr={result.stderr}"
     assert "Session:" in result.stdout, f"missing session line in:\n{result.stdout}"
-    # Simulator issues per-session ids like 'sim-<8 hex>' — matches the
-    # deepfake sim's convention so grep patterns work across both.
-    assert "sim-" in result.stdout, f"missing simulator session id prefix in:\n{result.stdout}"
+    # Session ids have aurigin-fingerprint's shape, 'fp-<32 hex>'.
+    assert re.search(r"fp-[0-9a-f]{32}", result.stdout), f"missing session id prefix in:\n{result.stdout}"
     # At least one Embedding line — 10 × 500 ms silence chunks fills one
     # 5000 ms window, so exactly one EmbeddingResult should fire.
     assert re.search(

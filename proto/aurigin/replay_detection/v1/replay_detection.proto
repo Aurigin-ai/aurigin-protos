@@ -264,7 +264,8 @@ message FinalResult {
   // Raw string form of the aggregate label — same extensibility
   // contract as AnalysisResult.label_raw.
   string overall_label_raw = 4;
-  // Number of analysis windows completed (scored, not VAD-gated).
+  // Number of analysis windows completed, VAD-gated ("silence") windows
+  // included. overall_score / overall_label cover the scored windows only.
   int32 analysis_count = 5;
 
   // Processing wall-time for this session (ms). Server-measured;

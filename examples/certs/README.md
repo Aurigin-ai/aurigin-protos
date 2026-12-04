@@ -7,8 +7,8 @@ zero setup.
 - **`server.crt`** — self-signed server certificate. SANs cover
   `localhost`, `127.0.0.1`, `::1` so any of those targets verify cleanly.
 - **`server.key`** — matching private key for `server.crt`.
-- **`client.crt`** — self-signed client certificate, used only when
-  `MTLS=1`. Doubles as its own CA: the server is configured to verify
+- **`client.crt`** — self-signed client certificate, used only for mTLS
+  (`TLS_MODE=mtls`). Doubles as its own CA: the server is configured to verify
   client certs against this file directly, no intermediate CA in between.
 - **`client.key`** — matching private key for `client.crt`.
 
@@ -18,29 +18,29 @@ a getting-started example; it's a disaster for anything customer-facing.
 
 ## How it's wired up
 
-**Plain TLS (default).** The simulator server
-(`examples/simulator/deepfake/`) and the client examples (`client.py`
-/ `client.ts` / `phone_call.{py,ts}`) all look at
-`examples/certs/server.crt` (and `server.key` on the server side) at
-startup. If both files exist — the default, since this directory is
-committed — they switch to TLS automatically.
+**Plain TLS (default).** The simulators (`examples/simulator/*/`, with
+`TLS_MODE` unset) and the client examples (`client.py` / `client.ts` /
+`phone_call.{py,ts}`) all look at `examples/certs/server.crt` (and
+`server.key` on the server side) at startup. If both files exist — the
+default, since this directory is committed — they switch to TLS
+automatically.
 
-**mTLS (opt-in via `MTLS=1`).** Set `MTLS=1` on the server *and* the
-client process. The server then demands a client cert chaining to
-`examples/certs/client.crt`; the client presents `client.crt` +
-`client.key`. With `MTLS=1` set on only one side the handshake fails
-fast (`UNAVAILABLE` on the client). With `MTLS=1` set but the
-`client.{crt,key}` files missing, both sides silently fall back to plain
-TLS and print a notice in the transport header.
+**mTLS (opt-in).** Set `TLS_MODE=mtls` (the real services' setting) on
+the simulator and on the client. The simulator then
+demands a client cert chaining to `examples/certs/client.crt`
+(`TLS_CLIENT_CA`); the client presents `client.crt` + `client.key`. With
+only one side set the handshake fails fast (`UNAVAILABLE` on the client).
+With `TLS_MODE=mtls` but a missing cert file, either process stops at
+start-up naming the file (no silent fallback).
 
 To force insecure mode, either:
 
+- start the simulator with `TLS_MODE=none` (the `just sim-*` recipes do),
 - delete the server files (`rm examples/certs/server.{crt,key}`), or
-- override the path with the env vars `TLS_CERT` / `TLS_KEY` / `TLS_CA`
-  pointing at `/dev/null` or a non-existent path.
+- set `TLS_MODE=none` on the client too (the `just insecure-*` recipes do).
 
-To toggle mTLS off without removing the cert files, just unset `MTLS`
-(or set `MTLS=0`).
+To toggle mTLS off without removing the cert files, start the simulator
+and the client with `TLS_MODE=tls` (or unset).
 
 ## Regenerating
 
@@ -202,7 +202,7 @@ The customer's flow, on their side, using their own tooling:
 3. Customer gives the user their `<user>.crt` + `<user>.key`.
 4. User configures their client:
    ```bash
-   export MTLS=1
+   export TLS_MODE=mtls
    export TLS_CA=<your ca.crt>                # from Phase 1, step 1
    export TLS_CLIENT_CERT=<their user.crt>    # signed by customer's CA
    export TLS_CLIENT_KEY=<their user.key>     # generated on user's machine
@@ -444,7 +444,7 @@ CA_KEY=/secure/pki/my-company-root.key \
     just mtls-client-cert my-internal-svc /secure/certs
 # → /secure/certs/my-internal-svc.{crt,key}
 # Ship both files to the client host, wire TLS_CLIENT_CERT/KEY,
-# set MTLS=1. Server needs no changes (CA already trusted).
+# set TLS_MODE=mtls. Server needs no changes (CA already trusted).
 ```
 
 #### Recipes at a glance
@@ -551,7 +551,7 @@ Any channel — certs are public. The client saves it next to their `.key`.
 the new cert + their existing key + your CA:
 
 ```bash
-export MTLS=1
+export TLS_MODE=mtls
 export TLS_CA=<path>/ca.crt              # from you, step 1
 export TLS_CLIENT_CERT=<path>/<cn>.crt   # from you, step 4
 export TLS_CLIENT_KEY=<path>/<cn>.key    # generated locally, step 1

@@ -41,4 +41,4 @@ packages = ["src/fingerprint_simulator_service"]
 [tool.uv.sources]
 # Local path dependency. In Docker the Dockerfile copies _shared to
 # /_shared, which is ../_shared relative to the /app build directory.
-aurigin-simulator-common = { path = "../_shared" }
+aurigin-simulator-common = { path = "../_shared", editable = true }  # live source, never a stale copy

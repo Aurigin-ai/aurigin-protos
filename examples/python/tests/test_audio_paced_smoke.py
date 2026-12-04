@@ -74,10 +74,9 @@ def target():
     port = _free_port()
     env = {
         **os.environ,
-        "PORT": str(port),
-        "TLS_CERT": "",
-        "TLS_KEY": "",
-        "SCENARIO_DEFAULT": "audio_paced",
+        "GRPC_PORT": str(port),
+        "TLS_MODE": "none",
+        "SIM_SCENARIO_DEFAULT": "audio_paced",
         "PYTHONPATH": os.pathsep.join(
             [str(GEN_PY), str(SIMULATOR_SRC), str(SHARED_SRC), os.environ.get("PYTHONPATH", "")]
         ),
@@ -210,3 +209,78 @@ def test_alert_scenarios(target, scenario, labels, scores, final_label):
     # confidence = |score − 0.5| × 2, like aurigin-deepfake
     assert [r.confidence for r in results] == pytest.approx([abs(s - 0.5) * 2 for s in scores], abs=1e-5)
     assert final.overall_label == final_label
+
+
+# ─── real-service message details ──────────────────────────────────────
+
+
+def _raw(target: str, requests, *, scenario: str | None = None):
+    metadata = [("x-scenario-id", scenario)] if scenario else None
+    with grpc.insecure_channel(target) as channel:
+        return list(pb_grpc.DeepfakeDetectionStub(channel).DetectDeepfake(iter(requests), metadata=metadata, timeout=30))
+
+
+def _frame(payload: bytes, codec=af_pb.AUDIO_CODEC_S16LE, rate: int = RATE) -> pb.DetectDeepfakeRequest:
+    return pb.DetectDeepfakeRequest(audio_frame=af_pb.AudioFrame(codec=codec, sample_rate_hz=rate, channels=1, payload=payload))
+
+
+_CREATE = pb.DetectDeepfakeRequest(create_session_request=pb.CreateSessionRequest())
+
+
+def test_session_id_and_model_like_aurigin_deepfake(target):
+    responses = _raw(target, [_CREATE, _frame(_tone(5000))])
+    create = responses[0].create_session_response
+    assert create.session_id.startswith("pre-") and len(create.session_id) == 36
+    assert (create.model_name, create.model_version) == ("aurigin/fake_or_real", "sim")
+    final = responses[-1].final_result
+    # One scored window: 40 ms simulated inference over 5 s of audio.
+    assert (final.wall_ms, final.rtf) == (40, pytest.approx(40 / 5000))
+
+
+def test_empty_stream_gets_final_unknown(target):
+    responses = _raw(target, [])
+    assert [r.WhichOneof("response") for r in responses] == ["final_result"]
+    assert (responses[0].final_result.overall_label, responses[0].final_result.analysis_count) == ("unknown", 0)
+
+
+def test_audio_before_create_session_is_failed_precondition(target):
+    with pytest.raises(grpc.RpcError) as exc:
+        _raw(target, [_frame(_tone(100))])
+    assert exc.value.code() == grpc.StatusCode.FAILED_PRECONDITION
+    assert exc.value.details() == "audio received before CreateSessionRequest"
+
+
+@pytest.mark.parametrize(
+    ("codec", "status"),
+    [(af_pb.AUDIO_CODEC_UNSPECIFIED, grpc.StatusCode.INVALID_ARGUMENT), (af_pb.AUDIO_CODEC_OPUS, grpc.StatusCode.UNIMPLEMENTED)],
+)
+def test_codec_errors_like_aurigin_deepfake(target, codec, status):
+    with pytest.raises(grpc.RpcError) as exc:
+        _raw(target, [_CREATE, _frame(b"\x00" * 320, codec=codec)])
+    assert exc.value.code() == status
+
+
+def test_format_change_mid_stream_is_accepted(target):
+    """aurigin-deepfake resamples every frame to 16 kHz, so a rate change continues."""
+    tone_8k = b"".join(struct.pack("<h", int(0.3 * 32767 * math.sin(2 * math.pi * 440 * i / 8000))) for i in range(8000 * 3))
+    responses = _raw(target, [_CREATE, _frame(tone_8k, rate=8000), _frame(_tone(3000))])
+    results = [r.analysis_result for r in responses if r.HasField("analysis_result")]
+    assert [(r.audio_offset_ms, r.duration_ms) for r in results] == [(0, 5000), (5000, 1000)]
+    assert responses[-1].final_result.total_audio_ms == 6000
+
+
+def test_legacy_audio_buffer_pcmu_is_decoded(target):
+    ulaw = bytes([0x00, 0x80] * 40000)  # 10 s of PCMU @ 8 kHz, full-scale square wave
+    from twilio.tme.extensions.common.v1 import audio_buffer_pb2 as ab_pb
+
+    req = pb.DetectDeepfakeRequest(audio=ab_pb.AudioBuffer(buffer=ulaw, format="PCMU", rate=8000, channels=1))
+    responses = _raw(target, [_CREATE, req])
+    assert [r.analysis_result.audio_offset_ms for r in responses if r.HasField("analysis_result")] == [0, 5000]
+
+
+def test_silence_pct_zero_when_vad_off(target):
+    config = pb.DetectionConfig(vad_mode=pb.VAD_MODE_OFF)
+    results, final, _ = _stream(target, _silence(5000), config=config)
+    assert [(r.label, r.silence_pct) for r in results] == [("bonafide", 0.0)]
+    assert final.silence_pct_mean == 0.0
+

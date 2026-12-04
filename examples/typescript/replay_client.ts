@@ -88,13 +88,14 @@ function runSession(
         console.log(
           `Analysis | offset=${r.audioOffsetMs}ms | duration=${r.durationMs}ms | ` +
             `score=${r.score.toFixed(3)} | label=${r.labelRaw || r.label} | ` +
-            `confidence=${r.confidence.toFixed(2)}`,
+            `confidence=${r.confidence.toFixed(2)} | silence=${r.silencePct.toFixed(0)}%`,
         );
       } else if (response.finalResult) {
         const f = response.finalResult;
         console.log(
           `FINAL    | total=${f.totalAudioMs}ms | score=${f.overallScore.toFixed(3)} | ` +
-            `label=${f.overallLabelRaw || f.overallLabel} | analyses=${f.analysisCount}`,
+            `label=${f.overallLabelRaw || f.overallLabel} | analyses=${f.analysisCount} | ` +
+            `silence_mean=${f.silencePctMean.toFixed(0)}% | wall=${f.wallMs}ms | rtf=${f.rtf.toFixed(3)}`,
         );
       }
     });

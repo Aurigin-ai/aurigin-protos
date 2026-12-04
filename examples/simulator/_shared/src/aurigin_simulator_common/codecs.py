@@ -128,3 +128,60 @@ def decode_mono(data: bytes, *, codec: int, channels: int) -> list[float] | None
         return samples
     n = len(samples) // channels
     return [sum(samples[i * channels : (i + 1) * channels]) / channels for i in range(n)]
+
+
+# ─── frame validation + normalisation, like aurigin-core's codec layer ──
+
+
+class CodecUnimplementedError(ValueError):
+    """A codec the wire reserves but the services don't decode (OPUS).
+    The real services answer UNIMPLEMENTED; every other ValueError from
+    :func:`validate_frame` is INVALID_ARGUMENT."""
+
+
+def validate_frame(*, codec: int, sample_rate_hz: int, channels: int) -> None:
+    """Reject a frame the way aurigin-core's decoder does (same messages)."""
+    if channels < 1:
+        raise ValueError(f"invalid channel count: {channels}")
+    if sample_rate_hz <= 0:
+        raise ValueError(f"invalid sample rate: {sample_rate_hz}")
+    if codec == UNSPECIFIED:
+        raise ValueError(
+            "AUDIO_CODEC_UNSPECIFIED received on AudioFrame.codec — the field is "
+            "required. Either the client forgot to set it or is using a pre-0.3.0 "
+            "aurigin-protos build."
+        )
+    if codec == OPUS:
+        raise CodecUnimplementedError(
+            "AUDIO_CODEC_OPUS is reserved but decoder is not implemented — see "
+            "docs/audioframe-rollout-plan.md §'OPUS handling'"
+        )
+    if codec not in BYTES_PER_SAMPLE:
+        raise ValueError(f"unsupported audio codec: {codec}")
+
+
+def to_pcm16_mono(
+    data: bytes, *, codec: int, sample_rate_hz: int, channels: int, target_rate_hz: int
+) -> bytes:
+    """Decode, downmix to mono and resample (linear) to `target_rate_hz`,
+    returning S16LE — the real services' decode → mono → resample step, so
+    windows are cut on the same 16 kHz timeline whatever the client sends."""
+    validate_frame(codec=codec, sample_rate_hz=sample_rate_hz, channels=channels)
+    samples = decode_mono(data, codec=codec, channels=channels) or []
+    if sample_rate_hz != target_rate_hz and samples:
+        n_out = int(len(samples) * target_rate_hz / sample_rate_hz)
+        step = sample_rate_hz / target_rate_hz
+        last = len(samples) - 1
+        out = []
+        for i in range(n_out):
+            pos = i * step
+            j = int(pos)
+            frac = pos - j
+            a = samples[min(j, last)]
+            b = samples[min(j + 1, last)]
+            out.append(a + (b - a) * frac)
+        samples = out
+    pcm = array("h", (max(-32768, min(32767, int(round(v * 32767)))) for v in samples))
+    if not _LITTLE:
+        pcm.byteswap()
+    return pcm.tobytes()

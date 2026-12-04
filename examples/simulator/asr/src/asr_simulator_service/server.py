@@ -1,8 +1,8 @@
 """Deterministic gRPC simulator for Transcription.Transcribe.
 
-Two ways to cut the audio into TranscriptTurns, chosen by TURN_MODE:
+Two ways to cut the audio into TranscriptTurns, chosen by SIM_TURN_MODE:
 
-- `fixed` (default): one turn every `TURN_MS` of audio received (2000 ms),
+- `fixed` (default): one turn every `SIM_TURN_MS` of audio received (2000 ms),
   regardless of content. Simple and predictable for wire-shape tests.
 - `vad`: cut turns like the real aurigin-asr — on pauses in speech, with
   aurigin-core TurnCutter's rules and aurigin-asr's defaults (pause 800 ms,
@@ -24,26 +24,28 @@ with realistic cadence, not to actually transcribe audio. Point a real
 Zero scenarios, zero YAML, zero fault injection — deliberately minimal,
 matches the replay simulator's shape.
 
-Env vars:
-    PORT              gRPC listen port                                  (default 50051)
-    TURN_MODE         fixed | vad                                       (default fixed)
-    TURN_MS           fixed mode: audio per TranscriptTurn, ms          (default 2000)
-    PAUSE_MS          vad mode: silence that closes a turn, ms          (default 800)
-    MAX_TURN_MS       vad mode: longest turn, pre-roll included, ms     (default 10000)
-    MIN_SPEECH_MS     vad mode: shortest speech kept as a turn, ms      (default 300)
-    PRE_ROLL_MS       vad mode: audio kept before speech onset, ms      (default 200)
-    CUT_SEARCH_MS     vad mode: window for the max-length cut, ms       (default 1500)
-    VAD_THRESHOLD     vad mode: speech-probability threshold, 0-1       (default 0.5)
-    SPEECH_FLOOR_DBFS vad mode: level that scores exactly VAD_THRESHOLD=0.5 (default -40)
-    MODEL_NAME        value echoed on CreateSessionResponse             (default "parakeet-sim")
-    MODEL_VERSION     value echoed on CreateSessionResponse + FinalResult (default "0.0.0-sim")
+Env vars — names of the real aurigin-asr where it has the setting
+(the turn rules), `SIM_` for simulator-only ones:
+    GRPC_PORT             gRPC listen port                                (default 50051)
+    TLS_MODE              none | tls | mtls; unset = TLS if the example certs exist
+    TLS_CERT / TLS_KEY / TLS_CLIENT_CA   PEM paths (default examples/certs/)
+    PAUSE_MS              vad mode: silence that closes a turn, ms        (default 800)
+    MAX_TURN_MS           vad mode: longest turn, pre-roll included, ms   (default 10000)
+    MIN_SPEECH_MS         vad mode: shortest speech kept as a turn, ms    (default 300)
+    PRE_ROLL_MS           vad mode: audio kept before speech onset, ms    (default 200)
+    CUT_SEARCH_MS         vad mode: window for the max-length cut, ms     (default 1500)
+    VAD_THRESHOLD         vad mode: speech-probability threshold, 0-1     (default 0.5)
+    MODEL_NAME            echoed on CreateSessionResponse                 (default "parakeet-tdt-0.6b-v3")
+    MODEL_REVISION        echoed as model_version                         (default "sim")
+    SIM_TURN_MODE         fixed | vad                                     (default fixed)
+    SIM_TURN_MS           fixed mode: audio per TranscriptTurn, ms        (default 2000)
+    SIM_SPEECH_FLOOR_DBFS vad mode: level that scores exactly 0.5         (default -40)
 """
 
 from __future__ import annotations
 
 import asyncio
 import hashlib
-import os
 import signal
 import sys
 from dataclasses import dataclass, replace
@@ -52,7 +54,17 @@ from pathlib import Path
 import grpc
 from aurigin.asr.v1 import asr_pb2 as pb
 from aurigin.asr.v1 import asr_pb2_grpc as pb_grpc
-from aurigin_simulator_common import TurnSegmenter, bytes_per_sample, duration_ms
+from aurigin_simulator_common import (
+    TurnSegmenter,
+    bytes_per_sample,
+    duration_ms,
+    env_float,
+    env_int,
+    env_str,
+    grpc_port,
+    grpc_server_credentials,
+    server_tls,
+)
 
 # Default paths resolve to the shared examples/ tree so the same certs
 # used by the deepfake + fingerprint + replay simulators are reused here
@@ -125,34 +137,8 @@ class TurnRules:
         )
 
 
-def _load_tls() -> tuple[bytes, bytes] | None:
-    """Return (key_bytes, cert_bytes) if a usable keypair is present, else None.
-
-    Auto-detect: defaults to examples/certs/server.{crt,key} (committed
-    to the repo so the example is TLS-by-default). Override via
-    TLS_CERT / TLS_KEY env vars; point them at non-existent paths to
-    force insecure mode.
-    """
-    cert_path = Path(os.environ.get("TLS_CERT", DEFAULT_TLS_DIR / "server.crt"))
-    key_path = Path(os.environ.get("TLS_KEY", DEFAULT_TLS_DIR / "server.key"))
-    if cert_path.is_file() and key_path.is_file():
-        return key_path.read_bytes(), cert_path.read_bytes()
-    return None
 
 
-def _mtls_client_ca() -> bytes | None:
-    """Return the PEM bytes to verify client certs against when MTLS=1.
-
-    Defaults to examples/certs/client.crt — the committed self-signed
-    client cert acts as its own CA, matching the sibling simulators so
-    all four sims share the same `examples/certs/` tree.
-    """
-    if os.environ.get("MTLS", "").lower() not in ("1", "true", "yes"):
-        return None
-    ca_path = Path(os.environ.get("TLS_CLIENT_CA", DEFAULT_TLS_DIR / "client.crt"))
-    if ca_path.is_file():
-        return ca_path.read_bytes()
-    return None
 
 
 class TranscriptionImpl(pb_grpc.TranscriptionServicer):
@@ -329,26 +315,12 @@ async def _serve_async(
         server,
     )
 
-    tls = _load_tls()
-    if tls is not None:
-        key_bytes, cert_bytes = tls
-        client_ca = _mtls_client_ca()
-        if client_ca is not None:
-            creds = grpc.ssl_server_credentials(
-                [(key_bytes, cert_bytes)],
-                root_certificates=client_ca,
-                require_client_auth=True,
-            )
-            tls_status = "mTLS (self-signed, examples/certs/)"
-        else:
-            creds = grpc.ssl_server_credentials([(key_bytes, cert_bytes)])
-            tls_status = "TLS (self-signed, examples/certs/)"
-            if os.environ.get("MTLS", "").lower() in ("1", "true", "yes"):
-                tls_status += " — MTLS=1 but examples/certs/client.crt missing, falling back to plain TLS"
+    tls = server_tls(DEFAULT_TLS_DIR)
+    creds = grpc_server_credentials(tls)
+    if creds is not None:
         server.add_secure_port(f"[::]:{port}", creds)
     else:
         server.add_insecure_port(f"[::]:{port}")
-        tls_status = "insecure (no examples/certs/server.crt found)"
     await server.start()
     mode = (
         f"turn_mode=vad | pause={rules.pause_ms}ms | max_turn={rules.max_turn_ms}ms | "
@@ -358,7 +330,7 @@ async def _serve_async(
     )
     print(
         f"ASR simulator listening on :{port} | {mode} | "
-        f"model={model_name}@{model_version} | transport={tls_status}",
+        f"model={model_name}@{model_version} | tls_mode={tls.mode} ({tls.label})",
         file=sys.stderr, flush=True,
     )
 
@@ -378,21 +350,23 @@ async def _serve_async(
     print("ASR simulator stopped.", file=sys.stderr, flush=True)
 
 
-def serve(port: int = 50051) -> None:
-    turn_ms = int(os.environ.get("TURN_MS", "2000"))
-    model_name = os.environ.get("MODEL_NAME", "parakeet-sim")
-    model_version = os.environ.get("MODEL_VERSION", "0.0.0-sim")
-    turn_mode = os.environ.get("TURN_MODE", "fixed").strip().lower()
+def serve(port: int | None = None) -> None:
+    port = grpc_port(50051) if port is None else port
+    turn_ms = env_int("SIM_TURN_MS", 2000)
+    model_name = env_str("MODEL_NAME", "parakeet-tdt-0.6b-v3")
+    model_version = env_str("MODEL_REVISION", "sim")
+    turn_mode = env_str("SIM_TURN_MODE", "fixed").lower()
     if turn_mode not in ("fixed", "vad"):
-        raise SystemExit(f"TURN_MODE must be 'fixed' or 'vad' (got {turn_mode!r})")
+        raise SystemExit(f"SIM_TURN_MODE must be 'fixed' or 'vad' (got {turn_mode!r})")
+    # Turn rules: same names and defaults as aurigin-asr.
     rules = TurnRules(
-        pause_ms=int(os.environ.get("PAUSE_MS", "800")),
-        max_turn_ms=int(os.environ.get("MAX_TURN_MS", "10000")),
-        min_speech_ms=int(os.environ.get("MIN_SPEECH_MS", "300")),
-        pre_roll_ms=int(os.environ.get("PRE_ROLL_MS", "200")),
-        cut_search_ms=int(os.environ.get("CUT_SEARCH_MS", "1500")),
-        vad_threshold=float(os.environ.get("VAD_THRESHOLD", "0.5")),
-        speech_floor_dbfs=float(os.environ.get("SPEECH_FLOOR_DBFS", "-40")),
+        pause_ms=env_int("PAUSE_MS", 800),
+        max_turn_ms=env_int("MAX_TURN_MS", 10000),
+        min_speech_ms=env_int("MIN_SPEECH_MS", 300),
+        pre_roll_ms=env_int("PRE_ROLL_MS", 200),
+        cut_search_ms=env_int("CUT_SEARCH_MS", 1500),
+        vad_threshold=env_float("VAD_THRESHOLD", 0.5),
+        speech_floor_dbfs=env_float("SIM_SPEECH_FLOOR_DBFS", -40.0),
     )
     loop = asyncio.new_event_loop()
     try:
@@ -404,4 +378,4 @@ def serve(port: int = 50051) -> None:
 
 
 if __name__ == "__main__":
-    serve(int(os.environ.get("PORT", "50051")))
+    serve()

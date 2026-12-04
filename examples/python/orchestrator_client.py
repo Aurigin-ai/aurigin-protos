@@ -319,7 +319,17 @@ def _print_notification(n) -> None:
     """
     print(f"NOTICE  | type={_notification_type(n.type)} message={n.message!r}")
     if n.attributes:
-        print("        | " + " ".join(f"{k}={v}" for k, v in sorted(n.attributes.items())))
+        print("        | " + " ".join(f"{k}={_attr_value(k, v)}" for k, v in sorted(n.attributes.items())))
+
+
+def _attr_value(key: str, value: str) -> str:
+    """Attribute values as sent, with enum numbers named: codec=1 (S16LE)."""
+    if key == "codec" and value.isdigit():
+        try:
+            return f"{value} ({af_pb.AudioCodec.Name(int(value)).removeprefix('AUDIO_CODEC_')})"
+        except ValueError:
+            return value
+    return value
 
 
 def _attr_suffix(endpoint: int, track_id: str) -> str:
@@ -345,7 +355,7 @@ async def _run_session(stub, request_iter, label: str, metadata) -> None:
                 print(
                     f"VERDICT | consumer={v.consumer_name} "
                     f"offset={v.audio_offset_ms}ms label={v.label_raw or v.label} "
-                    f"score={v.score:.3f} confidence={v.confidence:.3f}"
+                    f"score={v.score:.3f} confidence={v.confidence:.3f} silence={v.silence_pct:.0f}%"
                     f"{_attr_suffix(v.endpoint, v.track_id)}",
                 )
             elif kind == "embedding_verdict":
@@ -379,8 +389,9 @@ async def _run_session(stub, request_iter, label: str, metadata) -> None:
                 for pc in f.per_consumer:
                     line = (
                         f"        | consumer={pc.consumer_name} "
-                        f"label={pc.overall_label_raw or pc.overall_label} "
-                        f"score={pc.overall_score:.3f} count={pc.analysis_count}"
+                        f"label={pc.overall_label_raw or (pc.overall_label or '-')} "
+                        f"score={pc.overall_score:.3f} count={pc.analysis_count} "
+                        f"silence_mean={pc.silence_pct_mean:.0f}%"
                     )
                     if pc.model_version:
                         line += f" model_version={pc.model_version}"
