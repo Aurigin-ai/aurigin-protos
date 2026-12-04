@@ -1,0 +1,46 @@
+# Audio-paced, flapping: spoofed → bonafide → spoofed in 10 s blocks. Tests
+# an alert rule's reset and cooldown: with `matches: 2, of_last: 3` the rule
+# fires on the second spoofed window, resets, stays quiet through the
+# bonafide block, and can fire again in the next spoofed block once the
+# cooldown has passed (streamed in real time, 20 s later):
+#
+#   audio 0–5 s    → spoofed   score 0.92  confidence 0.84
+#   audio 5–10 s   → spoofed   score 0.92  confidence 0.84   ← fires, resets
+#   audio 10–20 s  → bonafide  score 0.10  confidence 0.80   (2 windows)
+#   audio 20–25 s  → spoofed   score 0.92  confidence 0.84
+#   audio 25–30 s  → spoofed   score 0.92  confidence 0.84   ← fires again
+#   …              (repeats up to 60 s of audio, then stays bonafide)
+#   FinalResult    → partially_spoofed
+#
+# Use non-silent audio: windows over 80 % silence are `silence` results.
+#
+# Select it: SCENARIO_DEFAULT=audio_paced_flapping
+# (e.g. `just sim-deepfake audio_paced_flapping`).
+version: 1
+
+scenario:
+  id: audio_paced_flapping
+  description: Real-service behaviour, audio-paced; spoofed / bonafide in 10 s blocks — tests alert reset and cooldown.
+
+stream:
+  duration_ms: 60000
+
+backend_simulation:
+  pacing: audio
+  analysis_interval_ms: 5000
+  min_analysis_duration_ms: 1000
+  tail_strategy: drop
+  silence_threshold_pct: 80
+
+confidence_curve:
+  type: step
+  label_threshold: 0.5
+  label_below: bonafide
+  label_above: spoofed
+  points:
+    - { at_ms: 0,     fake_probability: 0.92 }
+    - { at_ms: 10000, fake_probability: 0.10 }
+    - { at_ms: 20000, fake_probability: 0.92 }
+    - { at_ms: 30000, fake_probability: 0.10 }
+    - { at_ms: 40000, fake_probability: 0.92 }
+    - { at_ms: 50000, fake_probability: 0.10 }

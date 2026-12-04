@@ -20,7 +20,7 @@ emitted.
 
 ### `pacing: audio` — like the real service
 
-Scenarios `audio_paced` and `audio_paced_fake_rising` use it. The
+The `audio_paced*` scenarios use it (`audio_paced`, `audio_paced_spoofed`, `audio_paced_fake_rising`, `audio_paced_partial`, `audio_paced_borderline`, `audio_paced_flapping`; see the [scenario table](../../README.md#bundled-scenarios)). The
 simulator then behaves like aurigin-deepfake:
 
 - **One `AnalysisResult` per `analysis_interval_ms` of audio received**
@@ -107,6 +107,10 @@ plaintext on `:50053`:
 # from examples/python/
 just sim-deepfake audio_paced                  # behaves like the real service (recommended here)
 just sim-deepfake audio_paced_fake_rising      # same, spoofed after 10 s of audio
+just sim-deepfake audio_paced_spoofed          # spoofed from the first window
+just sim-deepfake audio_paced_partial          # alternating bonafide / spoofed windows
+just sim-deepfake audio_paced_borderline       # scores around 0.5, low confidence
+just sim-deepfake audio_paced_flapping         # spoofed / bonafide in 10 s blocks
 just sim-deepfake                              # scenario `default` (scheduled, wall clock)
 
 # or directly

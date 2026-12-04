@@ -188,3 +188,25 @@ def test_curve_sampled_at_audio_offset(target):
     assert results[2].score == pytest.approx(0.92, abs=1e-6)
     assert results[2].confidence == pytest.approx(0.84, abs=1e-5)
     assert final.overall_label == "partially_spoofed"
+
+
+# 30 s of tone → six 5 s windows, at audio offsets 0, 5000 … 25000.
+_B, _S = "bonafide", "spoofed"
+
+
+@pytest.mark.parametrize(
+    ("scenario", "labels", "scores", "final_label"),
+    [
+        ("audio_paced_spoofed", [_S] * 6, [0.92] * 6, "spoofed"),
+        ("audio_paced_partial", [_B, _S, _B, _S, _B, _S], [0.10, 0.92] * 3, "partially_spoofed"),
+        ("audio_paced_borderline", [_S, _B, _S, _B, _S, _B], [0.55, 0.45, 0.52, 0.48, 0.55, 0.45], "partially_spoofed"),
+        ("audio_paced_flapping", [_S, _S, _B, _B, _S, _S], [0.92, 0.92, 0.10, 0.10, 0.92, 0.92], "partially_spoofed"),
+    ],
+)
+def test_alert_scenarios(target, scenario, labels, scores, final_label):
+    results, final, _ = _stream(target, _tone(30000), scenario=scenario)
+    assert [r.label for r in results] == labels
+    assert [r.score for r in results] == pytest.approx(scores, abs=1e-6)
+    # confidence = |score − 0.5| × 2, like aurigin-deepfake
+    assert [r.confidence for r in results] == pytest.approx([abs(s - 0.5) * 2 for s in scores], abs=1e-5)
+    assert final.overall_label == final_label

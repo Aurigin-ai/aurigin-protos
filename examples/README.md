@@ -66,7 +66,7 @@ the same way. Its README documents each piece.
 cd examples/python
 
 # Analyzers, each in its own terminal
-just sim-deepfake audio_paced                # or audio_paced_fake_rising: spoofed from 10 s
+just sim-deepfake audio_paced                # or audio_paced_spoofed / _fake_rising / _partial / _borderline / _flapping
 just sim-fingerprint
 just sim-replay
 just sim-asr-vad
@@ -979,6 +979,10 @@ Drop-in YAML files under `examples/scenarios/`. Names match the `scenario.id` fi
 | `default` | Flat low score, bonafide throughout. Safe baseline. Used when no `x-scenario-id` is sent. |
 | `audio_paced` | **Audio-paced** (`pacing: audio`): behaves like the real aurigin-deepfake — one result per 5 s of audio received, measured-silence gate at 80 %, tail < 1 s dropped, session `DetectionConfig` honoured. Bonafide 0.05. The scenario to run behind a local orchestrator. |
 | `audio_paced_fake_rising` | Audio-paced, bonafide for the first 10 s of audio then spoofed (0.92, confidence 0.84). Exercises downstream reactions such as the orchestrator's 2-of-3 `alert` rule. Needs non-silent audio. |
+| `audio_paced_spoofed` | Audio-paced, spoofed (0.92) from the first window. Fires `alert` rules right away (1-of-1 on window 1, 2-of-3 on window 2). Needs non-silent audio. |
+| `audio_paced_partial` | Audio-paced, windows alternate bonafide (0.10) / spoofed (0.92) up to 60 s of audio. Exercises 2-of-3 `alert` rules; session ends `partially_spoofed`. Needs non-silent audio. |
+| `audio_paced_borderline` | Audio-paced, scores just around 0.5 (0.45–0.55), so labels flip but confidence stays ≤ 0.10. An `alert` rule with `min_confidence: 0.6` never fires. Ends `partially_spoofed`. Needs non-silent audio. |
+| `audio_paced_flapping` | Audio-paced, spoofed / bonafide in 10 s blocks up to 60 s of audio. Exercises an `alert` rule's reset and cooldown: fires in each spoofed block once the cooldown has passed. Needs non-silent audio. |
 | `confidence_linear_ramp` | Linear climb from 0.05 → 0.94 over 30 s. No explicit fake-detected event — client must infer detection from the threshold crossing. |
 | `fake_detected_rising_curve` | Canonical "happy fake": sigmoid curve crosses the threshold around 12 s, then a `FAKE_DETECTED` event with `reason=vocoder_artifacts` is emitted. |
 | `real_audio_detected_real` | Bonafide audio. Score stays in 0.02–0.10 with small jitter. Use to verify the happy path doesn't false-positive. |
