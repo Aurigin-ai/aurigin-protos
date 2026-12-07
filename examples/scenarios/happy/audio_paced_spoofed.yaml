@@ -1,0 +1,36 @@
+# Audio-paced, spoofed from the start: same real-service behaviour as
+# `audio_paced` (one verdict per 5 s of audio received, silence gate at
+# 80 %, tail < 1 s dropped), but every window is spoofed. Fires an alert on
+# the first window with a 1-of-1 rule, on the second with 2-of-3:
+#
+#   audio 0–5 s    → spoofed  score 0.92  confidence 0.84   ← 1-of-1 fires
+#   audio 5–10 s   → spoofed  score 0.92  confidence 0.84   ← 2-of-3 fires
+#   …              → spoofed  (FinalResult: spoofed 0.92)
+#
+# Use non-silent audio: windows over 80 % silence are `silence` results.
+#
+# Select it: SCENARIO_DEFAULT=audio_paced_spoofed
+# (e.g. `just sim-deepfake audio_paced_spoofed`).
+version: 1
+
+scenario:
+  id: audio_paced_spoofed
+  description: Real-service behaviour, audio-paced; spoofed (0.92) from the first window — fires alert rules right away.
+
+stream:
+  duration_ms: 30000
+
+backend_simulation:
+  pacing: audio
+  analysis_interval_ms: 5000
+  min_analysis_duration_ms: 1000
+  tail_strategy: drop
+  silence_threshold_pct: 80
+
+confidence_curve:
+  type: linear
+  label_threshold: 0.5
+  label_below: bonafide
+  label_above: spoofed
+  from: { at_ms: 0,     fake_probability: 0.92 }
+  to:   { at_ms: 30000, fake_probability: 0.92 }

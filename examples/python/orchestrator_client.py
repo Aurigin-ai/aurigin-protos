@@ -65,7 +65,7 @@ from aurigin.client.v1 import audio_verification_pb2_grpc as pb_grpc
 from aurigin.common.v1 import endpoint_pb2 as ep_pb
 from aurigin.common.v1 import session_pb2 as session_pb
 from aurigin.media.v1 import audio_frame_pb2 as af_pb
-from common import WavData, read_wav
+from common import WavData, read_wav, resolve_wavs
 
 # Same demo tokens the orchestrator simulator ships with — kept here so
 # `python orchestrator_client.py` (no flags) still works against a
@@ -302,6 +302,36 @@ def _use_tls(target: str, mode: str) -> bool:
     return True
 
 
+def _notification_type(n_type: int) -> str:
+    """`NOTIFICATION_TYPE_ACTION_FIRED` → `ACTION_FIRED` (unknown values: the number)."""
+    try:
+        return pb.Notification.NotificationType.Name(n_type).removeprefix("NOTIFICATION_TYPE_")
+    except ValueError:
+        return str(n_type)
+
+
+def _print_notification(n) -> None:
+    """One NOTICE line, then the attributes (sorted, one `key=value` line).
+
+    Attributes carry the useful fields: recording_id / blob_uri / sha256 for
+    recording notices, rule_name / result / score for ACTION_FIRED alerts,
+    consumer / model for consumer-session notices.
+    """
+    print(f"NOTICE  | type={_notification_type(n.type)} message={n.message!r}")
+    if n.attributes:
+        print("        | " + " ".join(f"{k}={_attr_value(k, v)}" for k, v in sorted(n.attributes.items())))
+
+
+def _attr_value(key: str, value: str) -> str:
+    """Attribute values as sent, with enum numbers named: codec=1 (S16LE)."""
+    if key == "codec" and value.isdigit():
+        try:
+            return f"{value} ({af_pb.AudioCodec.Name(int(value)).removeprefix('AUDIO_CODEC_')})"
+        except ValueError:
+            return value
+    return value
+
+
 def _attr_suffix(endpoint: int, track_id: str) -> str:
     """Format attribution for printed output; empty when neither is set."""
     parts: list[str] = []
@@ -325,7 +355,7 @@ async def _run_session(stub, request_iter, label: str, metadata) -> None:
                 print(
                     f"VERDICT | consumer={v.consumer_name} "
                     f"offset={v.audio_offset_ms}ms label={v.label_raw or v.label} "
-                    f"score={v.score:.3f} confidence={v.confidence:.3f}"
+                    f"score={v.score:.3f} confidence={v.confidence:.3f} silence={v.silence_pct:.0f}%"
                     f"{_attr_suffix(v.endpoint, v.track_id)}",
                 )
             elif kind == "embedding_verdict":
@@ -352,16 +382,16 @@ async def _run_session(stub, request_iter, label: str, metadata) -> None:
                     f"{_attr_suffix(fv.endpoint, fv.track_id)}",
                 )
             elif kind == "notification":
-                n = resp.notification
-                print(f"NOTICE  | type={n.type} message={n.message!r}")
+                _print_notification(resp.notification)
             elif kind == "final_result":
                 f = resp.final_result
                 print(f"FINAL   | total_audio_ms={f.total_audio_ms}")
                 for pc in f.per_consumer:
                     line = (
                         f"        | consumer={pc.consumer_name} "
-                        f"label={pc.overall_label_raw or pc.overall_label} "
-                        f"score={pc.overall_score:.3f} count={pc.analysis_count}"
+                        f"label={pc.overall_label_raw or (pc.overall_label or '-')} "
+                        f"score={pc.overall_score:.3f} count={pc.analysis_count} "
+                        f"silence_mean={pc.silence_pct_mean:.0f}%"
                     )
                     if pc.model_version:
                         line += f" model_version={pc.model_version}"
@@ -427,11 +457,10 @@ async def run(
 
         # Single-source modes.
         sources: list[tuple[str, WavData | None]] = []
-        if audio_file:
-            path = Path(audio_file)
-            sources.append((path.name, read_wav(path)))
-        elif audio_dir:
-            wavs = sorted(Path(audio_dir).glob("*.wav"))
+        # Unlike the other clients, no flag means silence (--duration),
+        # not examples/audio/: the orchestrator demo needs no WAVs.
+        if audio_file or audio_dir:
+            wavs = resolve_wavs(audio_file, audio_dir)
             if not wavs:
                 print(f"# no *.wav found in {audio_dir}; falling back to silence")
                 sources.append((f"silence-{duration_s}s", None))

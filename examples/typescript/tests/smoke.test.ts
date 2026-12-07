@@ -29,6 +29,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const EXAMPLES_DIR = path.resolve(__dirname, "..");
 const REPO_ROOT = path.resolve(EXAMPLES_DIR, "..", "..");
 const SIMULATOR_SRC = path.join(REPO_ROOT, "examples", "simulator", "deepfake", "src");
+// Shared simulator helpers (aurigin-simulator-common), imported by the simulator.
+const SHARED_SRC = path.join(REPO_ROOT, "examples", "simulator", "_shared", "src");
 const GEN_PY = path.join(REPO_ROOT, "gen", "py");
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -81,8 +83,8 @@ function startServer(port: number): ChildProcess {
     {
       env: {
         ...process.env,
-        PORT: String(port),
-        PYTHONPATH: [GEN_PY, SIMULATOR_SRC, process.env.PYTHONPATH ?? ""].join(path.delimiter),
+        GRPC_PORT: String(port),
+        PYTHONPATH: [GEN_PY, SIMULATOR_SRC, SHARED_SRC, process.env.PYTHONPATH ?? ""].join(path.delimiter),
       },
       stdio: ["ignore", "pipe", "pipe"],
     },
@@ -140,9 +142,8 @@ test("client streams silence and roundtrips analyses", async () => {
     assert.equal(code, 0, `client failed: stderr=${stderr}`);
     assert.match(stdout, /Session: /, `missing session line in:\n${stdout}`);
     assert.match(stdout, /FINAL/);
-    // Simulator issues per-session ids like 'sim-<32 hex>' (matches dfs's
-    // 'pre-<32 hex>' shape). Pin the prefix only.
-    assert.match(stdout, /sim-/, `missing simulator session id prefix in:\n${stdout}`);
+    // Session ids have aurigin-deepfake's shape, 'pre-<32 hex>'. Pin the prefix only.
+    assert.match(stdout, /pre-[0-9a-f]{32}/, `missing session id prefix in:\n${stdout}`);
     // NOTE: we deliberately don't assert AnalysisResult lines here. The
     // scenario-driven server emits curve samples at wallclock 1 s / 2 s / 3 s,
     // but the client streams its silence fallback as fast as gRPC can
@@ -286,8 +287,8 @@ function startFingerprintServer(port: number): ChildProcess {
     {
       env: {
         ...process.env,
-        PORT: String(port),
-        PYTHONPATH: [GEN_PY, FINGERPRINT_SIMULATOR_SRC, process.env.PYTHONPATH ?? ""].join(path.delimiter),
+        GRPC_PORT: String(port),
+        PYTHONPATH: [GEN_PY, FINGERPRINT_SIMULATOR_SRC, SHARED_SRC, process.env.PYTHONPATH ?? ""].join(path.delimiter),
       },
       stdio: ["ignore", "pipe", "pipe"],
     },
@@ -317,7 +318,7 @@ test("fingerprint_client streams silence and roundtrips one EmbeddingResult", as
     );
     assert.equal(code, 0, `fingerprint_client failed: stderr=${stderr}`);
     assert.match(stdout, /Session: /, `missing session line in:\n${stdout}`);
-    assert.match(stdout, /sim-/, `missing simulator session id prefix in:\n${stdout}`);
+    assert.match(stdout, /fp-[0-9a-f]{32}/, `missing session id prefix in:\n${stdout}`);
     // 10 × 500 ms silence chunks fills one 5000 ms window exactly → one EmbeddingResult.
     assert.match(
       stdout,
@@ -365,7 +366,7 @@ test("fingerprint sim produces identical embeddings for identical input across r
 // cycled by turn index — no scenarios, no YAML). Two tests:
 //
 //   1. Silence roundtrip — proto/wire smoke on the fallback path.
-//      4 s of silence @ default TURN_MS=2000 → exactly 2 TranscriptTurns
+//      4 s of silence @ default SIM_TURN_MS=2000 → exactly 2 TranscriptTurns
 //      + 1 FinalResult.
 //   2. Determinism — the sim's core invariant is "same input → same
 //      transcript". Run the silence client twice, assert the same
@@ -386,8 +387,8 @@ function startAsrServer(port: number): ChildProcess {
     {
       env: {
         ...process.env,
-        PORT: String(port),
-        PYTHONPATH: [GEN_PY, ASR_SIMULATOR_SRC, process.env.PYTHONPATH ?? ""].join(path.delimiter),
+        GRPC_PORT: String(port),
+        PYTHONPATH: [GEN_PY, ASR_SIMULATOR_SRC, SHARED_SRC, process.env.PYTHONPATH ?? ""].join(path.delimiter),
       },
       stdio: ["ignore", "pipe", "pipe"],
     },
@@ -421,7 +422,7 @@ test("asr_client streams silence and roundtrips two TranscriptTurns", async () =
     );
     assert.equal(code, 0, `asr_client failed: stderr=${stderr}`);
     assert.match(stdout, /Session: /, `missing session line in:\n${stdout}`);
-    assert.match(stdout, /sim-/, `missing simulator session id prefix in:\n${stdout}`);
+    assert.match(stdout, /asr-[0-9a-f]{32}/, `missing session id prefix in:\n${stdout}`);
     // 4 s @ 2 s per turn → exactly 2 Turn lines. t1_ms is padded to
     // width 6 so trailing spaces may appear before the literal `ms`.
     const turnLines = stdout.match(/Turn\s+\d+\s+\|\s+\d+-\d+\s*ms\s+\|/g) ?? [];

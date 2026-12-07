@@ -6,34 +6,43 @@ them per session.
 
 Client selects a scenario via the `x-scenario-id` request metadata header.
 If the header is missing or names an unknown scenario, the server falls
-back to the scenario whose id matches `SCENARIO_DEFAULT` (default `default`).
+back to the scenario whose id matches `SIM_SCENARIO_DEFAULT` (default `default`).
 
-Env vars:
-    PORT             gRPC listen port              (default 50051)
-    SCENARIOS_DIR    directory of *.yaml scenarios (default <repo>/examples/scenarios)
-    SCENARIO_DEFAULT id of the fallback scenario   (default "default")
-    MODEL_NAME       value echoed on CreateSessionResponse       (default "apollo-sim")
-    MODEL_VERSION    value echoed on CreateSessionResponse + FinalResult (default "0.0.0-sim")
+Env vars — names of the real aurigin-deepfake where it has the setting,
+`SIM_` for simulator-only ones:
+    GRPC_PORT             gRPC listen port                          (default 50051)
+    TLS_MODE              none | tls | mtls; unset = TLS if the example certs exist
+    TLS_CERT / TLS_KEY / TLS_CLIENT_CA   PEM paths (default examples/certs/)
+    MODEL_NAME            echoed on CreateSessionResponse           (default "aurigin/fake_or_real")
+    MODEL_REVISION        echoed as model_version                   (default "sim-<scenario id>")
+    SIM_SCENARIOS_DIR     directory of *.yaml scenarios             (default <repo>/examples/scenarios)
+    SIM_SCENARIO_DEFAULT  id of the fallback scenario               (default "default")
+    SIM_LOG_ANALYSES      log one line per AnalysisResult           (default off)
 """
 
 from __future__ import annotations
 
 import asyncio
-import os
 import signal
 import sys
 from pathlib import Path
 
 import grpc
-
 from aurigin.deepfake_detection.v1 import deepfake_detection_pb2_grpc as pb_grpc
+from aurigin_simulator_common import (
+    env_str,
+    grpc_port,
+    grpc_server_credentials,
+    log_incoming,
+    log_startup,
+    server_tls,
+)
 
 from .sim import Scenario, load_scenarios, run_session
 
-
 # Default paths resolve to the shared examples/ tree (scenarios + certs live
 # with the client examples so both language sims can reference them). The
-# Docker image overrides both via env — SCENARIOS_DIR points at the baked-in
+# Docker image overrides both via env — SIM_SCENARIOS_DIR points at the baked-in
 # /scenarios volume, and certs typically arrive via a mounted volume.
 # Walk from the package file:
 #   deepfake_simulator_service/server.py
@@ -45,36 +54,6 @@ from .sim import Scenario, load_scenarios, run_session
 _EXAMPLES_DIR = Path(__file__).resolve().parents[4]
 DEFAULT_SCENARIOS_DIR = _EXAMPLES_DIR / "scenarios"
 DEFAULT_TLS_DIR = _EXAMPLES_DIR / "certs"
-
-
-def _load_tls() -> tuple[bytes, bytes] | None:
-    """Return (key_bytes, cert_bytes) if a usable keypair is present, else None.
-
-    Auto-detect: defaults to examples/certs/server.{crt,key} (committed to the
-    repo so the example is TLS-by-default). Override via TLS_CERT / TLS_KEY
-    env vars; point them at non-existent paths to force insecure mode.
-    """
-    cert_path = Path(os.environ.get("TLS_CERT", DEFAULT_TLS_DIR / "server.crt"))
-    key_path = Path(os.environ.get("TLS_KEY", DEFAULT_TLS_DIR / "server.key"))
-    if cert_path.is_file() and key_path.is_file():
-        return key_path.read_bytes(), cert_path.read_bytes()
-    return None
-
-
-def _mtls_client_ca() -> bytes | None:
-    """Return the PEM bytes to verify client certs against when MTLS=1.
-
-    Defaults to examples/certs/client.crt — the committed self-signed client
-    cert acts as its own CA, which is the textbook 'two self-signed certs
-    that mutually trust each other' example setup. Override via TLS_CLIENT_CA.
-    Returns None if MTLS isn't requested or the file doesn't exist.
-    """
-    if os.environ.get("MTLS", "").lower() not in ("1", "true", "yes"):
-        return None
-    ca_path = Path(os.environ.get("TLS_CLIENT_CA", DEFAULT_TLS_DIR / "client.crt"))
-    if ca_path.is_file():
-        return ca_path.read_bytes()
-    return None
 
 
 def _pick_scenario(
@@ -113,12 +92,11 @@ class DeepfakeDetectionImpl(pb_grpc.DeepfakeDetectionServicer):
         # written.
         peer = context.peer() if context else "?"
         if requested is None:
-            note = f"requested=none → default={scenario.id}"
+            log_incoming(peer, scenario=scenario.id, requested="none (default)")
         elif requested == scenario.id:
-            note = f"scenario={scenario.id}"
+            log_incoming(peer, scenario=scenario.id)
         else:
-            note = f"requested={requested!r} unknown → fallback={scenario.id}"
-        print(f"[incoming] peer={peer} | {note}", file=sys.stderr, flush=True)
+            log_incoming(peer, scenario=scenario.id, requested=f"{requested!r} unknown (default)")
         async for response in run_session(
             scenario,
             request_iterator,
@@ -153,39 +131,25 @@ async def _serve_async(
         server,
     )
 
-    tls = _load_tls()
-    if tls is not None:
-        key_bytes, cert_bytes = tls
-        client_ca = _mtls_client_ca()
-        if client_ca is not None:
-            # require_client_auth=True flips the handshake to demand a client
-            # cert chaining to root_certificates. With no chain → handshake
-            # fails before the RPC even starts (UNAVAILABLE on the client).
-            creds = grpc.ssl_server_credentials(
-                [(key_bytes, cert_bytes)],
-                root_certificates=client_ca,
-                require_client_auth=True,
-            )
-            tls_status = "mTLS (self-signed, examples/certs/)"
-        else:
-            creds = grpc.ssl_server_credentials([(key_bytes, cert_bytes)])
-            tls_status = "TLS (self-signed, examples/certs/)"
-            if os.environ.get("MTLS", "").lower() in ("1", "true", "yes"):
-                tls_status += " — MTLS=1 but examples/certs/client.crt missing, falling back to plain TLS"
+    tls = server_tls(DEFAULT_TLS_DIR)
+    creds = grpc_server_credentials(tls)
+    if creds is not None:
         server.add_secure_port(f"[::]:{port}", creds)
     else:
         server.add_insecure_port(f"[::]:{port}")
-        tls_status = "insecure (no examples/certs/server.crt found)"
     await server.start()
     # Match runner.py's _log: write to stderr + explicit flush so process
     # supervisors (uv, hatch entry-point shim, just) don't swallow startup
     # output before the loop returns to handle requests.
-    print(
-        f"DeepfakeDetection simulator listening on :{port} | "
-        f"{len(scenarios)} scenarios loaded from {scenarios_dir} | "
-        f"default='{default_id}' | model={model_name}@{model_version} | "
-        f"transport={tls_status}",
-        file=sys.stderr, flush=True,
+    log_startup(
+        "DeepfakeDetection",
+        port,
+        tls=f"{tls.mode} ({tls.label})",
+        # Revision per session: MODEL_REVISION, else sim-<scenario id>.
+        model=f"{model_name}@{model_version or 'sim-<scenario>'}",
+        sim_scenario_default=default_id,
+        scenarios=len(scenarios),
+        sim_scenarios_dir=scenarios_dir,
     )
 
     # Install SIGINT/SIGTERM handlers that flip a shutdown event. This lets
@@ -213,11 +177,13 @@ async def _serve_async(
     print("DeepfakeDetection simulator stopped.", file=sys.stderr, flush=True)
 
 
-def serve(port: int = 50051) -> None:
-    scenarios_dir = Path(os.environ.get("SCENARIOS_DIR", str(DEFAULT_SCENARIOS_DIR)))
-    default_id = os.environ.get("SCENARIO_DEFAULT", "default")
-    model_name = os.environ.get("MODEL_NAME", "apollo-sim")
-    model_version = os.environ.get("MODEL_VERSION", "0.0.0-sim")
+def serve(port: int | None = None) -> None:
+    port = grpc_port(50051) if port is None else port
+    scenarios_dir = Path(env_str("SIM_SCENARIOS_DIR", str(DEFAULT_SCENARIOS_DIR)))
+    default_id = env_str("SIM_SCENARIO_DEFAULT", "default")
+    # Real aurigin-deepfake names; the revision is reported as model_version.
+    model_name = env_str("MODEL_NAME", "aurigin/fake_or_real")
+    model_version = env_str("MODEL_REVISION")  # empty → sim-<scenario id>, per session
     # We deliberately do NOT use asyncio.run() here. Its Runner installs its
     # own SIGINT handler at the Python signal.signal() level, which races our
     # loop.add_signal_handler in _serve_async — the result is a CancelledError
@@ -234,4 +200,4 @@ def serve(port: int = 50051) -> None:
 
 
 if __name__ == "__main__":
-    serve(int(os.environ.get("PORT", "50051")))
+    serve()

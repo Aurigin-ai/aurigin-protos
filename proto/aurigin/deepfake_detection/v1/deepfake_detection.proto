@@ -96,8 +96,8 @@ message DetectionConfig {
   // a stable model-only inference floor.
   optional VadMode vad_mode = 3;
   // Per-session VAD silence-skip threshold, in percent [0, 100]. A window
-  // is skipped (label="silence") if its detected silence fraction meets or
-  // exceeds this value. Only meaningful when vad_mode is unset or ON.
+  // is skipped (label="silence") if its detected silence fraction exceeds
+  // this value (strictly greater). Only meaningful when vad_mode is unset or ON.
   // Unspecified = follow server env default (SILENCE_THRESHOLD_PCT, typically 80).
   // Lowering skips more windows (faster, risks missing short speech
   // utterances — accuracy trade-off); raising analyses more content

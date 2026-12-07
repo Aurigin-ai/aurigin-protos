@@ -18,7 +18,14 @@ dependencies = [
     # turn index, so the same input always produces the same transcripts on
     # any machine. Add a scenario system if / when transcript-behaviour
     # tests need it.
+    # Shared codec + turn-cutting helpers (examples/simulator/_shared).
+    "aurigin-simulator-common",
 ]
+
+[tool.uv.sources]
+# Local path dependency. In Docker the Dockerfile copies _shared to
+# /_shared, which is ../_shared relative to the /app build directory.
+aurigin-simulator-common = { path = "../_shared", editable = true }  # live source, never a stale copy
 
 [project.optional-dependencies]
 test = ["pytest>=8.0"]

@@ -11,24 +11,43 @@
 services:
   orchestrator-simulator:
     build:
-      context: .
-      dockerfile: Dockerfile
+      # Context is examples/ (two directories up) so the image can include
+      # the shared helpers in simulator/_shared — same as the sibling sims.
+      context: ../..
+      dockerfile: simulator/orchestrator/Dockerfile
     image: aurigin/orchestrator-simulator-service:local
     container_name: orchestrator-simulator
     ports:
       - "50053:50053"
     environment:
-      PORT: "50053"
-      # Auth enforcement toggle. Default true — matches the platform spec
-      # (every Stream / Verify must carry `authorization: Bearer <token>`).
-      # Flip to false for quick local smokes that bypass auth entirely;
+      GRPC_PORT: "50053"
+      # audio (default) = paced by the audio received, with notifications,
+      # like the real orchestrator; wallclock = historical canned verdicts.
+      SIM_PACING: "${SIM_PACING:-audio}"
+      # Verdict labels cycled per non-silent 5 s window, e.g.
+      # SIM_LABEL_PATTERN=bonafide,spoofed,spoofed to trigger alerts.
+      SIM_LABEL_PATTERN: "${SIM_LABEL_PATTERN:-bonafide}"
+      # Alert rule — the fields of an `actions[]` entry with `type: alert`
+      # in the orchestrator's consumers.yaml. Off unless SIM_ALERT_ON_RESULT
+      # is set, e.g. SIM_ALERT_ON_RESULT=spoofed,partially_spoofed
+      # SIM_ALERT_TRIGGER_MATCHES=2 SIM_ALERT_TRIGGER_OF_LAST=3
+      SIM_ALERT_ON_RESULT: "${SIM_ALERT_ON_RESULT:-}"
+      SIM_ALERT_ON_SOURCE: "${SIM_ALERT_ON_SOURCE:-}"
+      SIM_ALERT_ON_INGRESS: "${SIM_ALERT_ON_INGRESS:-}"
+      SIM_ALERT_TRIGGER_MIN_CONFIDENCE: "${SIM_ALERT_TRIGGER_MIN_CONFIDENCE:-}"
+      SIM_ALERT_TRIGGER_MATCHES: "${SIM_ALERT_TRIGGER_MATCHES:-1}"
+      SIM_ALERT_TRIGGER_OF_LAST: "${SIM_ALERT_TRIGGER_OF_LAST:-1}"
+      SIM_ALERT_COOLDOWN_S: "${SIM_ALERT_COOLDOWN_S:-10}"
+      # Auth enforcement toggle. Default true — every Stream / Verify must
+      # carry `authorization: Bearer <token>` (in production Traefik's
+      # forwardAuth enforces it). Flip to false for quick local smokes;
       # never disable in a shared or public deployment.
-      # AUTH_ENABLED: "false"
+      # SIM_AUTH_ENABLED: "false"
       #
       # Tokens the simulator will accept in the `authorization: Bearer <t>`
       # gRPC metadata. Both defaults are baked into the image; override
-      # here to smoke-test against your own tokens. Unset either
-      # (empty string) to disable that flavour.
-      # ORCHESTRATOR_SIM_JWT: "eyJ..."
-      # ORCHESTRATOR_SIM_API_KEY: "sk_..."
+      # here to smoke-test against your own tokens. Set either to an empty
+      # string to disable that flavour.
+      # SIM_JWT: "eyJ..."
+      # SIM_API_KEY: "sk_..."
     restart: unless-stopped

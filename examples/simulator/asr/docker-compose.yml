@@ -30,6 +30,9 @@ services:
       # top-of-file note.
       - "50051:50051"
     environment:
-      PORT: "50051"
-      TURN_MS: "2000"
+      GRPC_PORT: "50051"
+      # fixed = one turn per SIM_TURN_MS of audio; vad = cut on pauses like
+      # aurigin-asr (`SIM_TURN_MODE=vad docker compose up --build`).
+      SIM_TURN_MODE: "${SIM_TURN_MODE:-fixed}"
+      SIM_TURN_MS: "2000"
     restart: unless-stopped

@@ -1,6 +1,15 @@
 """Per-session scenario runner.
 
-Drives a single DetectDeepfake bidi RPC from a Scenario:
+Two modes, chosen by the scenario's `backend_simulation.pacing`:
+
+- **audio** (`_run_audio_paced`): behaves like aurigin-deepfake — one
+  AnalysisResult per analysis interval of audio *received*, the tail at
+  stream close per tail_strategy, measured-silence gate, DetectionConfig
+  overrides honoured. No audio, no results.
+- **scheduled** (default, everything below): replays a wall-clock
+  timeline from session start, independent of the audio received.
+
+The scheduled mode drives a single DetectDeepfake bidi RPC from a Scenario:
 - emits CreateSessionResponse with a generated session_id,
 - schedules curve samples + explicit events along the scenario's timeline,
 - applies network latency/jitter on each emission,
@@ -22,9 +31,16 @@ from statistics import mean
 from typing import Any
 
 import grpc
-
 from aurigin.deepfake_detection.v1 import deepfake_detection_pb2 as pb
 from aurigin.media.v1 import audio_frame_pb2 as af_pb
+from aurigin_simulator_common import (
+    AudioWindower,
+    CodecUnimplementedError,
+    TailStrategy,
+    Window,
+    model_revision,
+)
+from aurigin_simulator_common import silence_pct as measure_silence_pct
 
 from . import curves
 from .loader import Scenario
@@ -36,6 +52,13 @@ _LABEL_BONAFIDE = "bonafide"
 _LABEL_SPOOFED = "spoofed"
 _LABEL_PARTIALLY_SPOOFED = "partially_spoofed"
 _LABEL_UNKNOWN = "unknown"
+_LABEL_ERROR = "error"
+
+# Simulated model time per scored window, for FinalResult.wall_ms / rtf
+# (aurigin-deepfake sums each window's inference time; silence adds 0).
+_SIM_INFERENCE_MS = 40
+# aurigin-deepfake's TARGET_SAMPLE_RATE: every frame is resampled to it.
+_TARGET_SAMPLE_RATE = 16000
 
 # Session-level decision threshold matching deepfake-service's default.
 _DECISION_THRESHOLD = 0.5
@@ -44,6 +67,7 @@ _DECISION_THRESHOLD = 0.5
 def _aggregate_final(
     actionable_scores: list[float],
     analysis_count: int,
+    threshold: float = 0.5,
 ) -> tuple[float, str]:
     """Aggregate the session over actionable windows only.
 
@@ -57,8 +81,8 @@ def _aggregate_final(
         return overall_score, _LABEL_UNKNOWN
     if not actionable_scores:
         return overall_score, _LABEL_SILENCE
-    has_spoof = any(s >= _DECISION_THRESHOLD for s in actionable_scores)
-    has_bona = any(s < _DECISION_THRESHOLD for s in actionable_scores)
+    has_spoof = any(s >= threshold for s in actionable_scores)
+    has_bona = any(s < threshold for s in actionable_scores)
     if has_spoof and has_bona:
         return overall_score, _LABEL_PARTIALLY_SPOOFED
     return overall_score, _LABEL_SPOOFED if has_spoof else _LABEL_BONAFIDE
@@ -111,18 +135,16 @@ class _SessionState:
     # A1 (see _aggregate_final): scores from actionable windows only —
     # silence sentinels are excluded so they don't bias the final mean.
     actionable_scores: list[float] = field(default_factory=list)
+    silence_pct_total: float = 0.0  # sum of every emitted result's silence_pct
+    scored_windows: int = 0         # windows the "model" ran on (not silence)
 
     def now_ms(self, loop: asyncio.AbstractEventLoop) -> int:
         return int((loop.time() - self.started_at) * 1000)
 
 
 def _make_session_id() -> str:
-    # "sim-" prefix identifies this session as simulator-generated, matching
-    # deepfake-service's "pre-" prefix (= prediction). Cross-cutting log
-    # searches can tell at a glance whether a session id came from the real
-    # backend or the scenario-driven simulator. Full UUID hex (no truncation)
-    # so the format mirrors dfs.
-    return f"sim-{uuid.uuid4().hex}"
+    # Same shape as aurigin-deepfake: "pre-" (= prediction) + full UUID hex.
+    return f"pre-{uuid.uuid4().hex}"
 
 
 def _make_analysis_result(
@@ -132,21 +154,29 @@ def _make_analysis_result(
     label: str,
     confidence: float,
     duration_ms: int,
+    silence_pct: float | None = None,
 ) -> pb.DetectDeepfakeResponse:
     state.last_score = score
     state.last_label = label
     state.analysis_count += 1
-    if label != _LABEL_SILENCE:
+    # The real service drops windows whose inference failed, so a scripted
+    # `error` result never weighs on the aggregate either.
+    if label not in (_LABEL_SILENCE, _LABEL_ERROR):
         state.actionable_scores.append(score)
-    return pb.DetectDeepfakeResponse(
-        analysis_result=pb.AnalysisResult(
-            audio_offset_ms=t_ms,
-            duration_ms=duration_ms,
-            score=score,
-            label=label,
-            confidence=confidence,
-        ),
+        state.scored_windows += 1
+    state.silence_pct_total += silence_pct or 0.0
+    result = pb.AnalysisResult(
+        audio_offset_ms=t_ms,
+        duration_ms=duration_ms,
+        score=score,
+        label=label,
+        confidence=confidence,
     )
+    # Only the audio-paced mode measures silence; scheduled scenarios leave
+    # the field unset (0), as before.
+    if silence_pct is not None:
+        result.silence_pct = silence_pct
+    return pb.DetectDeepfakeResponse(analysis_result=result)
 
 
 async def _apply_network(network, rng: random.Random) -> None:
@@ -433,6 +463,292 @@ def _materialise(
     )
 
 
+# ─── audio-paced mode (backend_simulation.pacing: audio) ────────────────
+#
+# Mirrors aurigin-deepfake's servicer instead of replaying a timeline:
+# results are produced as audio arrives (one per analysis interval of
+# audio received), the tail at stream close follows tail_strategy, each
+# window's silence is measured and gated like the real VAD, and the
+# session's DetectionConfig overrides are honoured. Scenario curves are
+# sampled at each window's *audio* offset, so existing curve shapes keep
+# their meaning ("crosses the threshold 12 s into the audio").
+
+_TAIL_BY_ENUM = {1: TailStrategy.DROP, 2: TailStrategy.EXTEND, 3: TailStrategy.RECOMPUTE}
+_VAD_MODE_OFF = 2
+# Legacy AudioBuffer.format strings → AudioCodec values (every short name
+# aurigin-core's decoder accepts). Unknown / empty → UNSPECIFIED, rejected.
+_CODEC_BY_FORMAT = {
+    "S16LE": af_pb.AUDIO_CODEC_S16LE,
+    "S16BE": af_pb.AUDIO_CODEC_S16BE,
+    "S24LE": af_pb.AUDIO_CODEC_S24LE,
+    "S32LE": af_pb.AUDIO_CODEC_S32LE,
+    "F32LE": af_pb.AUDIO_CODEC_F32LE,
+    "PCMU": af_pb.AUDIO_CODEC_PCMU,
+    "PCMA": af_pb.AUDIO_CODEC_PCMA,
+    "OPUS": af_pb.AUDIO_CODEC_OPUS,
+}
+
+
+@dataclass(frozen=True)
+class _AudioPacing:
+    """Effective audio-paced settings: scenario values, then session overrides."""
+
+    interval_ms: int
+    min_analysis_ms: int
+    tail_strategy: TailStrategy
+    silence_threshold_pct: float | None
+    silence_floor_dbfs: float
+    overrides: tuple[str, ...]  # DetectionConfig fields the client set
+
+
+def _audio_pacing(scenario: Scenario, first_request) -> _AudioPacing:
+    bs = scenario.backend_simulation
+    interval_ms = bs.analysis_interval_ms
+    min_ms = bs.min_analysis_duration_ms
+    tail = TailStrategy.parse(bs.tail_strategy)
+    threshold = bs.silence_threshold_pct
+    overrides: list[str] = []
+    req = first_request.create_session_request
+    if req.HasField("config"):
+        cfg = req.config
+        fields = cfg.DESCRIPTOR.fields_by_name  # tolerate older aurigin-protos
+
+        def _has(name: str) -> bool:
+            return name in fields and cfg.HasField(name)
+
+        if _has("analysis_interval_s") and cfg.analysis_interval_s > 0:
+            interval_ms = int(round(cfg.analysis_interval_s * 1000))
+            overrides.append("analysis_interval_s")
+        if _has("min_analysis_duration_s") and cfg.min_analysis_duration_s > 0:
+            min_ms = int(round(cfg.min_analysis_duration_s * 1000))
+            overrides.append("min_analysis_duration_s")
+        if _has("tail_strategy") and int(cfg.tail_strategy) in _TAIL_BY_ENUM:
+            tail = _TAIL_BY_ENUM[int(cfg.tail_strategy)]
+            overrides.append("tail_strategy")
+        if _has("vad_mode") and int(cfg.vad_mode) == _VAD_MODE_OFF:
+            threshold = None
+            overrides.append("vad_mode")
+        elif _has("vad_silence_threshold_pct"):
+            threshold = float(cfg.vad_silence_threshold_pct)
+            overrides.append("vad_silence_threshold_pct")
+    return _AudioPacing(interval_ms, min_ms, tail, threshold, bs.silence_floor_dbfs, tuple(overrides))
+
+
+def _frame_of(msg) -> tuple[bytes, int, int, int] | None:
+    """(payload, codec, sample_rate_hz, channels) of one request, or None."""
+    if msg.HasField("audio_frame"):
+        f = msg.audio_frame
+        return bytes(f.payload), f.codec, f.sample_rate_hz, f.channels
+    if msg.HasField("audio"):  # legacy twilio AudioBuffer
+        b = msg.audio
+        codec = _CODEC_BY_FORMAT.get((b.format or "").strip().upper(), af_pb.AUDIO_CODEC_UNSPECIFIED)
+        return bytes(b.buffer), codec, b.rate, b.channels
+    return None
+
+
+def _window_result(
+    window: Window,
+    index: int,
+    fmt: tuple[int, int, int],
+    scenario: Scenario,
+    pacing: _AudioPacing,
+    state: _SessionState,
+    rng: random.Random,
+) -> pb.DetectDeepfakeResponse:
+    bs = scenario.backend_simulation
+    codec, rate, channels = fmt
+    measured = measure_silence_pct(
+        window.data, codec=codec, sample_rate_hz=rate, channels=channels, floor_dbfs=pacing.silence_floor_dbfs
+    )
+    if index in bs.silent_windows:
+        # Scripted silence wins over the measurement.
+        pct = bs.silence_confidence * 100.0
+        return _make_analysis_result(
+            state,
+            t_ms=window.offset_ms,
+            score=0.0,
+            label=_LABEL_SILENCE,
+            confidence=bs.silence_confidence,
+            duration_ms=window.duration_ms,
+            silence_pct=pct,
+        )
+    if pacing.silence_threshold_pct is not None and measured is not None and measured > pacing.silence_threshold_pct:
+        return _make_analysis_result(
+            state,
+            t_ms=window.offset_ms,
+            score=0.0,
+            label=_LABEL_SILENCE,
+            confidence=measured / 100.0,
+            duration_ms=window.duration_ms,
+            silence_pct=measured,
+        )
+    curve = scenario.confidence_curve or {}
+    if curve:
+        score = curves.evaluate(curve, rng, window.offset_ms)
+        label = curves.label_for(curve, score)
+    else:
+        score, label = 0.0, _LABEL_BONAFIDE
+    return _make_analysis_result(
+        state,
+        t_ms=window.offset_ms,
+        score=score,
+        label=label,
+        confidence=abs(score - 0.5) * 2.0,  # aurigin-deepfake's _confidence()
+        duration_ms=window.duration_ms,
+        # With the VAD gate off the real service doesn't measure silence: 0.
+        silence_pct=measured if measured is not None and pacing.silence_threshold_pct is not None else 0.0,
+    )
+
+
+async def _run_audio_paced(
+    scenario: Scenario,
+    request_iterator,
+    context,
+    first_request,
+    state: _SessionState,
+    rng: random.Random,
+    loop: asyncio.AbstractEventLoop,
+    model_version: str,
+):
+    """Async generator for one audio-paced session (after CreateSessionResponse)."""
+    pacing = _audio_pacing(scenario, first_request)
+    # Every frame is decoded to 16 kHz mono first, like aurigin-deepfake, so
+    # codec / rate changes mid-stream are accepted and keep one timeline.
+    windower = AudioWindower(
+        pacing.interval_ms,
+        min_analysis_ms=pacing.min_analysis_ms,
+        tail_strategy=pacing.tail_strategy,
+        resample_to=_TARGET_SAMPLE_RATE,
+    )
+    events = sorted(
+        (ev for ev in scenario.events if ev.type not in ("STREAM_STARTED", "STREAM_ENDED")),
+        key=lambda ev: ev.at_ms,
+    )
+    window_index = 0
+    gate = "off" if pacing.silence_threshold_pct is None else f">{pacing.silence_threshold_pct:g}%"
+    _log(
+        state.session_id,
+        f"start | scenario={scenario.id} | pacing=audio | analysis_interval_s={pacing.interval_ms / 1000:g} "
+        f"| min_analysis_duration_s={pacing.min_analysis_ms / 1000:g} | tail={pacing.tail_strategy.value} "
+        f"| silence_gate={gate}"
+        + (f" | overrides={','.join(pacing.overrides)}" if pacing.overrides else "")
+        + (f" | seed={scenario.random_seed}" if scenario.random_seed is not None else ""),
+    )
+
+    async def _emit(response):
+        await _apply_network(scenario.network, rng)
+        if _LOG_ANALYSES and response.HasField("analysis_result"):
+            r = response.analysis_result
+            _log(
+                state.session_id,
+                f"analysis @ {r.audio_offset_ms / 1000:6.2f}s | dur={r.duration_ms}ms | score={r.score:.3f} "
+                f"| label={r.label} | confidence={r.confidence:.2f} | silence={r.silence_pct:.0f}%",
+            )
+        return response
+
+    def _windows_to_results(windows: list[Window]) -> list:
+        nonlocal window_index
+        out = []
+        for w in windows:
+            window_index += 1
+            out.append(_window_result(w, window_index, windower.format, scenario, pacing, state, rng))
+        return out
+
+    fault_task: asyncio.Task | None = None
+    if scenario.grpc.terminate_at_ms is not None:
+        fault_task = asyncio.create_task(asyncio.sleep(scenario.grpc.terminate_at_ms / 1000))
+    iterator = request_iterator.__aiter__()
+    logged_format = False
+    try:
+        while True:
+            next_msg = asyncio.ensure_future(iterator.__anext__())
+            waiters = {next_msg, fault_task} if fault_task else {next_msg}
+            done, _ = await asyncio.wait(waiters, return_when=asyncio.FIRST_COMPLETED)
+            if fault_task is not None and fault_task in done:
+                next_msg.cancel()
+                code_name = scenario.grpc.status_code or "INTERNAL"
+                code = _STATUS_CODE_BY_NAME.get(code_name, grpc.StatusCode.INTERNAL)
+                message = scenario.grpc.status_message or "simulated fault"
+                _log(
+                    state.session_id,
+                    f"fault | at={state.now_ms(loop)}ms | code={code_name} | message={message!r} "
+                    f"| analyses_so_far={state.analysis_count}",
+                )
+                await context.abort(code, message)
+                return
+            try:
+                msg = next_msg.result()
+            except StopAsyncIteration:
+                break
+            frame = _frame_of(msg)
+            if frame is None:
+                continue
+            payload, codec, rate, channels = frame
+            if not logged_format:
+                _log(
+                    state.session_id,
+                    f"audio | codec={af_pb.AudioCodec.Name(codec) if codec in af_pb.AudioCodec.values() else codec} "
+                    f"| rate={rate} | channels={channels}",
+                )
+                logged_format = True
+            try:
+                windows = windower.feed(payload, codec=codec, sample_rate_hz=rate, channels=channels)
+            except CodecUnimplementedError as exc:
+                await context.abort(grpc.StatusCode.UNIMPLEMENTED, str(exc))
+                return
+            except ValueError as exc:
+                await context.abort(grpc.StatusCode.INVALID_ARGUMENT, str(exc))
+                return
+            for response in _windows_to_results(windows):
+                yield await _emit(response)
+            # Scripted events fire once that much audio has arrived.
+            while events and events[0].at_ms <= windower.total_ms:
+                ev = events.pop(0)
+                item = _materialise({"kind": "event", "event": ev}, scenario, state, rng, ev.at_ms)
+                if item is not None:
+                    yield await _emit(item)
+
+        # Client half-closed: tail handling, then the session aggregate.
+        for response in _windows_to_results(windower.flush()):
+            yield await _emit(response)
+        if scenario.grpc.trailing_metadata:
+            context.set_trailing_metadata(list(scenario.grpc.trailing_metadata.items()))
+        overall_score, overall_label = _aggregate_final(
+            state.actionable_scores, state.analysis_count, _label_threshold(scenario)
+        )
+        _log(
+            state.session_id,
+            f"end   | total_audio_ms={windower.total_ms} | results={state.analysis_count} "
+            f"| tail_dropped_ms={windower.dropped_ms} | label={overall_label} | score={overall_score:.3f}",
+        )
+        yield pb.DetectDeepfakeResponse(final_result=_final_result(state, windower.total_ms, overall_score, overall_label, model_version))
+    finally:
+        if fault_task is not None and not fault_task.done():
+            fault_task.cancel()
+
+
+def _label_threshold(scenario: Scenario) -> float:
+    curve = scenario.confidence_curve or {}
+    return float(curve.get("label_threshold", _DECISION_THRESHOLD))
+
+
+def _final_result(
+    state: _SessionState, total_audio_ms: int, overall_score: float, overall_label: str, model_version: str
+) -> pb.FinalResult:
+    """FinalResult with aurigin-deepfake's perf fields (simulated model time)."""
+    wall_ms = state.scored_windows * _SIM_INFERENCE_MS
+    return pb.FinalResult(
+        total_audio_ms=total_audio_ms,
+        overall_score=overall_score,
+        overall_label=overall_label,
+        analysis_count=state.analysis_count,
+        wall_ms=wall_ms,
+        rtf=(wall_ms / total_audio_ms) if total_audio_ms > 0 else 0.0,
+        model_version=model_version,
+        silence_pct_mean=(state.silence_pct_total / state.analysis_count) if state.analysis_count else 0.0,
+    )
+
+
 async def run_session(
     scenario: Scenario,
     request_iterator,
@@ -442,6 +758,9 @@ async def run_session(
     model_version: str = "",
 ):
     """Async generator yielding DetectDeepfakeResponse for one bidi RPC."""
+    # Like aurigin-deepfake's MODEL_REVISION, but saying it's a simulator
+    # and which scenario: "sim-audio_paced" unless MODEL_REVISION is set.
+    model_version = model_revision(model_version, scenario.id)
     loop = asyncio.get_running_loop()
     rng = random.Random(scenario.random_seed) if scenario.random_seed is not None else random.Random()
 
@@ -449,11 +768,24 @@ async def run_session(
     if scenario.grpc.initial_metadata:
         await context.send_initial_metadata(list(scenario.grpc.initial_metadata.items()))
 
-    # 1. Require CreateSessionRequest first.
-    first = await request_iterator.__anext__()
-    if not first.HasField("create_session_request"):
-        await context.abort(grpc.StatusCode.INVALID_ARGUMENT, "Expected CreateSessionRequest first")
-        return
+    # 1. Wait for CreateSessionRequest, like aurigin-deepfake: audio before
+    # it is FAILED_PRECONDITION, other messages are ignored, and a stream that
+    # ends first gets a FinalResult `unknown` (no CreateSessionResponse).
+    request_iterator = request_iterator.__aiter__()
+    while True:
+        try:
+            first = await request_iterator.__anext__()
+        except StopAsyncIteration:
+            yield pb.DetectDeepfakeResponse(
+                final_result=pb.FinalResult(overall_label=_LABEL_UNKNOWN, model_version=model_version)
+            )
+            return
+        kind = first.WhichOneof("request")
+        if kind == "create_session_request":
+            break
+        if kind in ("audio", "audio_frame"):
+            await context.abort(grpc.StatusCode.FAILED_PRECONDITION, "audio received before CreateSessionRequest")
+            return
 
     state = _SessionState(session_id=_make_session_id(), started_at=loop.time())
     yield pb.DetectDeepfakeResponse(
@@ -463,9 +795,17 @@ async def run_session(
             model_version=model_version,
         ),
     )
+
+    if scenario.backend_simulation is not None and scenario.backend_simulation.pacing == "audio":
+        async for response in _run_audio_paced(
+            scenario, request_iterator, context, first, state, rng, loop, model_version
+        ):
+            yield response
+        return
+
     _log(
         state.session_id,
-        f"start | scenario={scenario.id} | duration_target={scenario.stream.duration_ms}ms"
+        f"start | scenario={scenario.id} | pacing=scheduled | duration_target_ms={scenario.stream.duration_ms}"
         + (f" | seed={scenario.random_seed}" if scenario.random_seed is not None else ""),
     )  # verb width 5 chars — kept in sync with 'end  ' and 'fault' below
 
@@ -540,8 +880,8 @@ async def run_session(
         )
         _log(
             state.session_id,
-            f"end   | total={total_audio_ms}ms | analyses={state.analysis_count} "
-            f"| score={overall_score:.3f} | label={overall_label}",
+            f"end   | total_audio_ms={total_audio_ms} | results={state.analysis_count} "
+            f"| label={overall_label} | score={overall_score:.3f}",
         )  # 'end  ' padded to verb width 5 — matches 'start' and 'fault'
         yield pb.DetectDeepfakeResponse(
             final_result=pb.FinalResult(

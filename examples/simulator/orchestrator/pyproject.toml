@@ -14,7 +14,14 @@ dependencies = [
     # Verdict per observed endpoint per tick) and echoes.
     "aurigin-protos>=0.3.9",
     "grpcio>=1.62",
+    # Shared audio windowing / silence / alert helpers (examples/simulator/_shared).
+    "aurigin-simulator-common",
 ]
+
+[tool.uv.sources]
+# Local path dependency. In Docker the Dockerfile copies _shared to
+# /_shared, which is ../_shared relative to the /app build directory.
+aurigin-simulator-common = { path = "../_shared", editable = true }  # live source, never a stale copy
 
 [project.optional-dependencies]
 test = ["pytest>=8.0"]

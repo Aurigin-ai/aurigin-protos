@@ -34,6 +34,8 @@ import pytest
 EXAMPLES_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = EXAMPLES_DIR.parent.parent
 SIMULATOR_SRC = REPO_ROOT / "examples" / "simulator" / "orchestrator" / "src"
+# Shared simulator helpers (aurigin-simulator-common), imported by the simulator.
+SHARED_SRC = REPO_ROOT / "examples" / "simulator" / "_shared" / "src"
 
 
 def _free_port() -> int:
@@ -68,6 +70,7 @@ def env() -> dict[str, str]:
                 str(REPO_ROOT / "gen" / "py"),
                 str(EXAMPLES_DIR),
                 str(SIMULATOR_SRC),
+                str(SHARED_SRC),
                 os.environ.get("PYTHONPATH", ""),
             ],
         ),
@@ -81,7 +84,7 @@ def server(env: dict[str, str]):
     port = _free_port()
     proc = subprocess.Popen(
         [sys.executable, "-m", "orchestrator_simulator_service"],
-        env={**env, "PORT": str(port)},
+        env={**env, "GRPC_PORT": str(port)},
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,

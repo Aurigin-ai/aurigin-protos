@@ -69,8 +69,8 @@ def _resolve_audio(arg: Path | None) -> Path:
     wavs = sorted(audio_dir.glob("*.wav")) if audio_dir.is_dir() else []
     if not wavs:
         raise SystemExit(
-            "No --audio supplied and no .wav files found in examples/audio/. "
-            "Drop a 16-bit PCM or 32-bit IEEE-float WAV in examples/audio/ or pass one with --audio.",
+            "No --audio-file supplied and no .wav files found in examples/audio/. "
+            "Drop a 16-bit PCM or 32-bit IEEE-float WAV in examples/audio/ or pass one with --audio-file.",
         )
     return wavs[0]
 
@@ -135,7 +135,10 @@ def _make_labels(n: int) -> list[str]:
 
 async def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n", maxsplit=1)[0])
-    parser.add_argument("--audio", type=Path, default=None, help="WAV file to stream (defaults to first in audio/)")
+    parser.add_argument(
+        "--audio-file", "--audio", dest="audio", type=Path, default=None, metavar="PATH",
+        help="WAV file to stream (default: first *.wav in examples/audio/). --audio is the old name.",
+    )
     parser.add_argument("--duration", type=float, default=DEFAULT_DURATION_S, help="Per-call length in seconds (audio time)")
     parser.add_argument("--chunk-ms", type=int, default=DEFAULT_CHUNK_MS, help="Audio frame size in milliseconds")
     parser.add_argument("--target", default="localhost:50051", help="gRPC server host:port")

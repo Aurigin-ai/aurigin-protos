@@ -1,16 +1,15 @@
-// Shared TLS auto-detect for the example clients.
+// Shared TLS settings for the example clients — same names as the simulators.
 //
-// Clients look at examples/certs/server.crt (committed to the repo so the
-// example is TLS-by-default). Override with TLS_CA env var, or point it
-// at a non-existent path to force insecure mode. mTLS is opt-in via
-// MTLS=1 alongside TLS_CLIENT_CERT + TLS_CLIENT_KEY.
+//   TLS_MODE         none | tls | mtls. Unset: TLS when the CA file exists
+//                    (examples/certs/server.crt by default), else plaintext.
+//   TLS_CA           CA that verifies the server   (default examples/certs/server.crt)
+//   TLS_CLIENT_CERT  client certificate for mtls    (default examples/certs/client.crt)
+//   TLS_CLIENT_KEY   client private key for mtls    (default examples/certs/client.key)
 //
-// The server-side helpers that used to live here (`serverCredentials`,
-// `tlsAvailableForServer`, `mtlsAvailableForServer`) were dropped when
-// the TypeScript example server was retired — the canonical simulator
-// is now the Python `deepfake-simulator-service` under
-// examples/simulator/deepfake/, which has its own TLS auto-detect in
-// examples/simulator/deepfake/src/deepfake_simulator_service/server.py.
+// One `TLS_MODE=mtls` in the environment therefore configures a simulator
+// and a client alike. An explicit `tls` / `mtls` with a missing file stops
+// the client with a message naming it, like the simulators. Python twin:
+// examples/python/common/tls.py.
 
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -21,51 +20,63 @@ import { credentials, type ChannelCredentials } from "@grpc/grpc-js";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // __dirname → examples/typescript/common/. Up twice to examples/, then certs/.
 const DEFAULT_TLS_DIR = path.resolve(__dirname, "..", "..", "certs");
+const MODES = ["none", "tls", "mtls"] as const;
+type TlsMode = (typeof MODES)[number];
 
-function mtlsRequested(): boolean {
-  return ["1", "true", "yes"].includes((process.env.MTLS ?? "").toLowerCase());
+function envPath(name: string, fallback: string): string {
+  const value = (process.env[name] ?? "").trim();
+  return value || path.join(DEFAULT_TLS_DIR, fallback);
 }
 
-function caPath(): string {
-  return process.env.TLS_CA ?? path.join(DEFAULT_TLS_DIR, "server.crt");
+function isFile(p: string): boolean {
+  return fs.existsSync(p) && fs.statSync(p).isFile();
 }
 
-function clientCertPath(): string {
-  return process.env.TLS_CLIENT_CERT ?? path.join(DEFAULT_TLS_DIR, "client.crt");
+/** The effective mode: TLS_MODE, or auto-detect from the CA file. */
+export function tlsMode(): TlsMode {
+  const mode = (process.env.TLS_MODE ?? "").trim().toLowerCase();
+  if (!mode) return isFile(envPath("TLS_CA", "server.crt")) ? "tls" : "none";
+  if (!(MODES as readonly string[]).includes(mode)) {
+    console.error(`TLS_MODE=${JSON.stringify(mode)}: use one of ${MODES.join(", ")}`);
+    process.exit(1);
+  }
+  return mode as TlsMode;
 }
 
-function clientKeyPath(): string {
-  return process.env.TLS_CLIENT_KEY ?? path.join(DEFAULT_TLS_DIR, "client.key");
+function read(name: string, fallback: string, mode: TlsMode): Buffer {
+  const p = envPath(name, fallback);
+  if (!isFile(p)) {
+    console.error(`TLS_MODE=${mode}: ${name} file ${p} not found`);
+    process.exit(1);
+  }
+  return fs.readFileSync(p);
 }
 
+/** Kept for callers that only need "is this a TLS run". */
 export function tlsAvailableForClient(): boolean {
-  return fs.existsSync(caPath());
-}
-
-function mtlsAvailableForClient(): boolean {
-  return mtlsRequested() && fs.existsSync(clientCertPath()) && fs.existsSync(clientKeyPath());
+  return tlsMode() !== "none";
 }
 
 export function channelCredentials(): ChannelCredentials {
-  if (!tlsAvailableForClient()) return credentials.createInsecure();
-  const rootCa = fs.readFileSync(caPath());
-  if (mtlsAvailableForClient()) {
+  const mode = tlsMode();
+  if (mode === "none") return credentials.createInsecure();
+  const ca = read("TLS_CA", "server.crt", mode);
+  if (mode === "mtls") {
     return credentials.createSsl(
-      rootCa,
-      fs.readFileSync(clientKeyPath()),
-      fs.readFileSync(clientCertPath()),
+      ca,
+      read("TLS_CLIENT_KEY", "client.key", mode),
+      read("TLS_CLIENT_CERT", "client.crt", mode),
     );
   }
-  return credentials.createSsl(rootCa);
+  return credentials.createSsl(ca);
 }
 
 export function transportLabel(): string {
-  if (!tlsAvailableForClient()) {
-    return "insecure (no examples/certs/server.crt found)";
+  const mode = tlsMode();
+  if (mode === "none") {
+    return (process.env.TLS_MODE ?? "").trim()
+      ? "plaintext (TLS_MODE=none)"
+      : "plaintext (no CA found; TLS_MODE unset)";
   }
-  if (mtlsAvailableForClient()) return "mTLS (self-signed, examples/certs/)";
-  if (mtlsRequested()) {
-    return "TLS (self-signed, examples/certs/) — MTLS=1 but client.{crt,key} missing, falling back";
-  }
-  return "TLS (self-signed, examples/certs/)";
+  return `${mode === "mtls" ? "mTLS" : "TLS"} (TLS_MODE=${mode}, CA ${envPath("TLS_CA", "server.crt")})`;
 }

@@ -110,10 +110,15 @@ publish-codeartifact: publish-ts-codeartifact publish-py-codeartifact
 # import directly (grpcio + pyyaml + jsonschema, plus pytest).
 smoke: smoke-py smoke-ts
 
+# smoke-py also runs the shared simulator helpers' unit tests
+# (examples/simulator/_shared: windowing, silence, turns, alerts) —
+# stdlib only, own pytest config in its pyproject.toml.
 smoke-py: generate
 	uv run --no-project --python 3.11 \
 	  --with grpcio --with protobuf --with pyyaml --with jsonschema --with pytest \
 	  python -m pytest examples/python/tests/ -v
+	uv run --no-project --python 3.11 --with pytest \
+	  python -m pytest examples/simulator/_shared -v
 
 # TS smoke spawns the Python simulator via `uv run --with …` inside the
 # test itself — no per-language Python install needed. PYTHONPATH covers

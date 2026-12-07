@@ -1,0 +1,41 @@
+# Audio-paced, turning fake: same real-service behaviour as `audio_paced`,
+# but the voice becomes spoofed 10 s into the audio. Built to exercise
+# downstream reactions to verdicts, e.g. the orchestrator's `alert` action
+# rule (`matches: 2, of_last: 3`, `min_confidence: 0.6`):
+#
+#   audio 0–5 s    → bonafide   score 0.10  confidence 0.80
+#   audio 5–10 s   → bonafide   score 0.10  confidence 0.80
+#   audio 10–15 s  → spoofed    score 0.92  confidence 0.84
+#   audio 15–20 s  → spoofed    score 0.92  confidence 0.84   ← 2 of the last 3
+#   …                                                            → alert fires
+#
+# The audio must not be silent: windows over 80 % silence are reported as
+# `silence` (and don't count towards an alert), exactly as with the real
+# service. Use a recording or a tone, not all-zero frames.
+#
+# Select it: SCENARIO_DEFAULT=audio_paced_fake_rising
+# (e.g. `just sim-deepfake audio_paced_fake_rising`).
+version: 1
+
+scenario:
+  id: audio_paced_fake_rising
+  description: Real-service behaviour, audio-paced; bonafide for the first 10 s of audio, then spoofed (0.92) — triggers 2-of-3 alert rules.
+
+stream:
+  duration_ms: 30000
+
+backend_simulation:
+  pacing: audio
+  analysis_interval_ms: 5000
+  min_analysis_duration_ms: 1000
+  tail_strategy: drop
+  silence_threshold_pct: 80
+
+confidence_curve:
+  type: step
+  label_threshold: 0.5
+  label_below: bonafide
+  label_above: spoofed
+  points:
+    - { at_ms: 0,     fake_probability: 0.10 }
+    - { at_ms: 10000, fake_probability: 0.92 }

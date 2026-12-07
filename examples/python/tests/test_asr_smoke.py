@@ -31,6 +31,8 @@ import pytest
 EXAMPLES_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = EXAMPLES_DIR.parent.parent
 SIMULATOR_SRC = REPO_ROOT / "examples" / "simulator" / "asr" / "src"
+# Shared simulator helpers (aurigin-simulator-common), imported by the simulator.
+SHARED_SRC = REPO_ROOT / "examples" / "simulator" / "_shared" / "src"
 
 
 def _free_port() -> int:
@@ -65,6 +67,7 @@ def env() -> dict[str, str]:
                 str(REPO_ROOT / "gen" / "py"),
                 str(EXAMPLES_DIR),
                 str(SIMULATOR_SRC),
+                str(SHARED_SRC),
                 os.environ.get("PYTHONPATH", ""),
             ]
         ),
@@ -78,7 +81,7 @@ def server(env: dict[str, str]):
     port = _free_port()
     proc = subprocess.Popen(
         [sys.executable, "-m", "asr_simulator_service"],
-        env={**env, "PORT": str(port)},
+        env={**env, "GRPC_PORT": str(port)},
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
@@ -117,7 +120,7 @@ def test_client_silence_roundtrip(server, env: dict[str, str], tmp_path):
     fallback path runs deterministically regardless of whatever WAVs the
     dev has dropped into examples/audio/ locally.
 
-    The simulator's default TURN_MS=2000 means 4 s of audio produces
+    The simulator's default SIM_TURN_MS=2000 means 4 s of audio produces
     exactly 2 TranscriptTurns + 1 FinalResult.
     """
     _, port = server
@@ -126,7 +129,7 @@ def test_client_silence_roundtrip(server, env: dict[str, str], tmp_path):
     assert "Session:" in result.stdout, f"missing session line in:\n{result.stdout}"
     # Simulator issues per-session ids like 'sim-<8 hex>' — matches the
     # sibling sims' convention so grep patterns work across all four.
-    assert "sim-" in result.stdout, f"missing simulator session id prefix in:\n{result.stdout}"
+    assert re.search(r"asr-[0-9a-f]{32}", result.stdout), f"missing session id prefix in:\n{result.stdout}"
     # Exactly 2 Turn lines expected (4 s audio @ 2 s per turn). Match
     # the client's print format: "Turn   0 |      0-2000  ms | ..." —
     # t1_ms is left-padded to width 6, so there can be trailing spaces

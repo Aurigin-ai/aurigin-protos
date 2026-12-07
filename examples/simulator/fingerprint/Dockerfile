@@ -20,6 +20,9 @@ ENV UV_LINK_MODE=copy \
     UV_PROJECT_ENVIRONMENT=/opt/venv
 
 WORKDIR /app
+# Shared helpers (aurigin-simulator-common): pyproject.toml declares them as
+# a path dependency on ../_shared, i.e. /_shared from /app.
+COPY simulator/_shared /_shared
 COPY simulator/fingerprint/pyproject.toml simulator/fingerprint/README.md ./
 COPY simulator/fingerprint/src ./src
 # `uv sync --no-dev` grabs runtime deps (aurigin-protos, grpcio) from
@@ -38,7 +41,7 @@ FROM python:${PYTHON_VERSION}-slim-bookworm AS runtime
 ENV PATH="/opt/venv/bin:$PATH" \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
-    PORT=50051
+    GRPC_PORT=50051
 
 RUN useradd --create-home --uid 10001 app
 

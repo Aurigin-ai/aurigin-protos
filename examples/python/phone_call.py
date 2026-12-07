@@ -55,8 +55,8 @@ def _resolve_audio(arg: Path | None) -> Path:
     wavs = sorted(audio_dir.glob("*.wav")) if audio_dir.is_dir() else []
     if not wavs:
         raise SystemExit(
-            "No --audio supplied and no .wav files found in examples/audio/. "
-            "Drop a 16-bit PCM or 32-bit IEEE-float WAV in examples/audio/ or pass one with --audio.",
+            "No --audio-file supplied and no .wav files found in examples/audio/. "
+            "Drop a 16-bit PCM or 32-bit IEEE-float WAV in examples/audio/ or pass one with --audio-file.",
         )
     return wavs[0]
 
@@ -216,7 +216,8 @@ async def recv_call(
                 ))
             log(
                 f"   Analysis @ {r.audio_offset_ms / 1000:6.2f}s "
-                f"| score={r.score:.3f} | label={r.label:18s} | confidence={r.confidence:.2f}",
+                f"| score={r.score:.3f} | label={r.label:18s} | confidence={r.confidence:.2f} "
+                f"| silence={r.silence_pct:3.0f}%",
             )
         elif kind == "final_result":
             f = response.final_result
@@ -225,13 +226,17 @@ async def recv_call(
                 sink["global_result"] = f.overall_label
             log(
                 f"☎️  Call ended | total={f.total_audio_ms / 1000:.2f}s "
-                f"| score={f.overall_score:.3f} | label={f.overall_label} | analyses={f.analysis_count}",
+                f"| score={f.overall_score:.3f} | label={f.overall_label} | analyses={f.analysis_count} "
+                f"| silence_mean={f.silence_pct_mean:.0f}% | wall={f.wall_ms}ms | rtf={f.rtf:.3f}",
             )
 
 
 async def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n", maxsplit=1)[0])
-    parser.add_argument("--audio", type=Path, default=None, help="WAV file to stream (defaults to first in audio/)")
+    parser.add_argument(
+        "--audio-file", "--audio", dest="audio", type=Path, default=None, metavar="PATH",
+        help="WAV file to stream (default: first *.wav in examples/audio/). --audio is the old name.",
+    )
     parser.add_argument("--duration", type=float, default=DEFAULT_DURATION_S, help="Call length in seconds (audio time)")
     parser.add_argument("--chunk-ms", type=int, default=DEFAULT_CHUNK_MS, help="Audio frame size in milliseconds")
     parser.add_argument("--target", default="localhost:50051", help="gRPC server host:port")

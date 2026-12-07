@@ -138,7 +138,7 @@ def _resolve_audio(path_arg: Path | None) -> Path:
     audio_dir = Path(__file__).resolve().parent.parent / "audio"
     candidates = sorted(audio_dir.glob("*.wav"))
     if not candidates:
-        raise SystemExit(f"No .wav files in {audio_dir}. Pass --file explicitly.")
+        raise SystemExit(f"No .wav files in {audio_dir}. Pass --audio-file explicitly.")
     return candidates[0]
 
 
@@ -626,10 +626,12 @@ async def _run_scan(
 def cli() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n", maxsplit=1)[0])
     parser.add_argument(
-        "--file",
+        "--audio-file", "--file",
+        dest="file",
         type=Path,
         default=None,
-        help="WAV file to scan (defaults to first in ../audio/)",
+        metavar="PATH",
+        help="WAV file to scan (default: first *.wav in examples/audio/). --file is the old name.",
     )
     parser.add_argument(
         "--target", default="localhost:50051", help="gRPC server host:port"

@@ -1,0 +1,47 @@
+# Audio-paced, borderline: scores hover just around the 0.5 threshold, so
+# labels flip between bonafide and spoofed but confidence
+# (|score − 0.5| × 2, as in aurigin-deepfake) stays at 0.04–0.10. Tests
+# `min_confidence` filtering: an alert rule with min_confidence 0.6 never
+# fires, while the same rule without min_confidence does.
+#
+#   audio 0–5 s    → spoofed   score 0.55  confidence 0.10
+#   audio 5–10 s   → bonafide  score 0.45  confidence 0.10
+#   audio 10–15 s  → spoofed   score 0.52  confidence 0.04
+#   audio 15–20 s  → bonafide  score 0.48  confidence 0.04
+#   …              (repeats up to 40 s of audio, then stays spoofed 0.52)
+#   FinalResult    → partially_spoofed
+#
+# Use non-silent audio: windows over 80 % silence are `silence` results.
+#
+# Select it: SCENARIO_DEFAULT=audio_paced_borderline
+# (e.g. `just sim-deepfake audio_paced_borderline`).
+version: 1
+
+scenario:
+  id: audio_paced_borderline
+  description: Real-service behaviour, audio-paced; scores around 0.5 (0.45–0.55), confidence ≤ 0.10 — tests min_confidence filtering.
+
+stream:
+  duration_ms: 40000
+
+backend_simulation:
+  pacing: audio
+  analysis_interval_ms: 5000
+  min_analysis_duration_ms: 1000
+  tail_strategy: drop
+  silence_threshold_pct: 80
+
+confidence_curve:
+  type: step
+  label_threshold: 0.5
+  label_below: bonafide
+  label_above: spoofed
+  points:
+    - { at_ms: 0,     fake_probability: 0.55 }
+    - { at_ms: 5000,  fake_probability: 0.45 }
+    - { at_ms: 10000, fake_probability: 0.52 }
+    - { at_ms: 15000, fake_probability: 0.48 }
+    - { at_ms: 20000, fake_probability: 0.55 }
+    - { at_ms: 25000, fake_probability: 0.45 }
+    - { at_ms: 30000, fake_probability: 0.52 }
+    - { at_ms: 35000, fake_probability: 0.48 }
